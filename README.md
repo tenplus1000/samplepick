@@ -143,6 +143,14 @@ the top bar. Name them in settings as `claude_homes` and `codex_homes`, each `"n
 `ROOMS_CLAUDE_HOMES` / `ROOMS_CODEX_HOMES` when there is one (same names as the room), else one default
 login per backend.
 
+Older versions took a second login from `alt_claude_config_dir` / `alt_codex_home` in the settings. The page
+rewrites those once when it starts: the old file is kept next to it as `settings.json.bak`, and the second
+login becomes an account in `claude_homes` / `codex_homes` named after its folder (`~/.codex-work` ->
+`codex-work`), next to the default login. If an account list was already in effect (the `*_homes` setting
+or variable, or the rooms tool's) the old field was not being used and is just removed. Conversations saved
+under the old account still find it. `SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` / `SAMPLEPICK_ALT_CODEX_HOME` are no
+longer read; the page says so when they are set.
+
 ## Optional local audio search
 
 Install NumPy in the app environment (`pip install '.[audio]'`). To build the index or embed a text

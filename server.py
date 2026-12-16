@@ -129,22 +129,75 @@ def _parse_homes(value) -> dict:
 
 def _vendor_homes(vendor: str) -> dict:
     """{account name: folder} for one vendor, from the first of: SAMPLEPICK_<VENDOR>_HOMES, the settings'
-    <vendor>_homes, the rooms tool's ROOMS_<VENDOR>_HOMES (same names as the room uses), the older settings
-    (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME and alt_claude_config_dir / alt_codex_home), or the
-    program's own default login named after the vendor."""
-    up = vendor.upper()
-    for value in (os.environ.get(f"SAMPLEPICK_{up}_HOMES"), config.settings().get(f"{vendor}_homes"),
-                  room_link.rooms_env().get(f"ROOMS_{up}_HOMES")):
+    <vendor>_homes, the rooms tool's ROOMS_<VENDOR>_HOMES (same names as the room uses), or the program's own
+    default login named after the vendor (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME pick its folder)."""
+    for value in _homes_sources(vendor):
         homes_ = _parse_homes(value)
         if homes_:
             return homes_
-    one, alt = ("SAMPLEPICK_CLAUDE_CONFIG_DIR", "claude_config_dir") if vendor == "claude" else \
-        ("SAMPLEPICK_CODEX_HOME", "codex_home")
-    homes_ = {vendor: os.environ.get(one, "")}
-    second = os.environ.get("SAMPLEPICK_ALT_" + alt.upper()) or config.settings().get("alt_" + alt)
-    if second:
-        homes_[vendor + "-alt"] = second
-    return homes_
+    return {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")}
+
+
+_DEFAULT_ENV = {"claude": "SAMPLEPICK_CLAUDE_CONFIG_DIR", "codex": "SAMPLEPICK_CODEX_HOME"}
+_OLD_SECOND = {"claude": "alt_claude_config_dir", "codex": "alt_codex_home"}
+
+
+def _homes_sources(vendor: str, data: dict | None = None) -> tuple:
+    up = vendor.upper()
+    data = config.settings() if data is None else data
+    return (os.environ.get(f"SAMPLEPICK_{up}_HOMES"), data.get(f"{vendor}_homes"),
+            room_link.rooms_env().get(f"ROOMS_{up}_HOMES"))
+
+
+def migrate_settings() -> bool:
+    """Older settings named a second login alt_claude_config_dir / alt_codex_home. Rewritten once, at start,
+    into claude_homes / codex_homes: the default login plus that folder under its own name (the folder's
+    name, e.g. ".codex-work" -> "codex-work"); backend_aliases that pointed at the old second account follow it.
+    When another list of accounts was already in effect (the *_HOMES settings or environment, the rooms
+    tool's) the old field was not used, so it is only dropped; aliases of the old second account then go to the
+    account in that list with the same folder, if there is one. The file is backed up first (settings.json.bak).
+    Returns whether the file was rewritten."""
+    path = config.settings_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not any(k in data for k in _OLD_SECOND.values()):
+        return False
+    taken = {n for v in _OLD_SECOND for n in _parse_homes(data.get(f"{v}_homes"))} | set(_OLD_SECOND)
+    aliases = dict(data.get("backend_aliases") or {})
+    for vendor, key in _OLD_SECOND.items():
+        folder = str(data.pop(key, "") or "")
+        if not folder:
+            continue
+        in_effect = next((h for h in (_parse_homes(v) for v in _homes_sources(vendor, data)) if h), None)
+        if in_effect is not None:   # the old field was not used; an account with the same folder takes its aliases
+            same = os.path.realpath(os.path.expanduser(folder))
+            name = next((n for n, f in in_effect.items()
+                         if f and os.path.realpath(os.path.expanduser(f)) == same), "")
+        else:
+            base = Path(folder.rstrip("/\\")).name.lstrip(".") or vendor
+            name = next(n for n in [base, f"{vendor}-{base}"] + [f"{vendor}-{base}-{i}" for i in range(2, 99)]
+                        if n not in taken)
+            taken.add(name)
+            data[f"{vendor}_homes"] = {vendor: os.environ.get(_DEFAULT_ENV[vendor], ""), name: folder}
+        if not name:
+            continue
+        old = vendor + "-alt"     # the name the older versions gave that second account
+        aliases = {k: (name if v == old else v) for k, v in aliases.items() if k != name}
+        aliases.setdefault(old, name)
+    if aliases:
+        data["backend_aliases"] = aliases
+    backup = path.with_name(path.name + ".bak")
+    i = 1
+    while backup.exists():
+        backup, i = path.with_name(f"{path.name}.bak{i}"), i + 1
+    backup.write_text(text, encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return True
 
 
 def homes() -> tuple[dict, dict]:
@@ -165,7 +218,10 @@ def account_warnings() -> list[str]:
              f"Codex 帳號「{k}」的登入存在系統鑰匙圈，頁面用不到：在它的 config.toml 設 "
              "cli_auth_credentials_store = \"file\"，再登入一次。")
          for k, folder in codex.items() if k not in claude and not accounts.codex_signed_in(accounts.codex_home(folder))
-         and accounts.codex_keyring(accounts.codex_home(folder))]
+         and accounts.codex_keyring(accounts.codex_home(folder))] + \
+        [_tr(f"{v} is no longer read: name every account in SAMPLEPICK_{v.split('_')[2]}_HOMES (\"name=folder:name=folder\").",
+             f"{v} 已經不讀了：請把每個帳號寫進 SAMPLEPICK_{v.split('_')[2]}_HOMES（「名字=資料夾:名字=資料夾」）。")
+         for v in ("SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR", "SAMPLEPICK_ALT_CODEX_HOME") if os.environ.get(v)]
 
 
 def account_list() -> list[dict]:
@@ -1061,6 +1117,9 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8772)
     a = ap.parse_args(argv)
     room_bridge.PORT = a.port
+    if migrate_settings():
+        print(f"samplepick: older account settings rewritten in {config.settings_path()} "
+              f"(the old file is kept next to it as .bak)")
     s = make_server(a.port)
     print(f"samplepick: http://127.0.0.1:{a.port}/")
     try:

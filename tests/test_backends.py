@@ -164,16 +164,57 @@ def test_accounts_from_the_rooms_tool(tmp_path, monkeypatch):
     assert server.backend_name("two") == "two"   # a name that exists wins over an older alias
 
 
-def test_older_settings_still_work(tmp_path):
-    (tmp_path / "settings.json").write_text(json.dumps({
-        "alt_codex_home": "/second", "backend_aliases": {"old": "codex-alt"}}))
-    assert server.homes() == ({"claude": ""}, {"codex": "", "codex-alt": "/second"})
-    assert server.backend_name("old") == "codex-alt"
-    assert server.backend_name("codex-alt") == "codex-alt"
-    assert str(server.codex_home("codex-alt")) == "/second"
+def test_older_settings_are_rewritten_once(tmp_path, monkeypatch):
+    """alt_codex_home (a second login the older versions called codex-alt) becomes codex_homes, named after
+    its folder; the old file is kept as .bak; a conversation saved under the old name still finds it."""
+    cfg = tmp_path / "settings.json"
+    old = {"alt_codex_home": "/x/.codex-work", "backend_aliases": {"old": "codex-alt"}, "language": "zh"}
+    cfg.write_text(json.dumps(old))
+    assert server.migrate_settings() is True
+    new = json.loads(cfg.read_text())
+    assert new["codex_homes"] == {"codex": "", "codex-work": "/x/.codex-work"} and "alt_codex_home" not in new
+    assert new["language"] == "zh" and "claude_homes" not in new
+    assert json.loads((tmp_path / "settings.json.bak").read_text()) == old
+    assert server.homes() == ({"claude": ""}, {"codex": "", "codex-work": "/x/.codex-work"})
+    assert server.backend_name("old") == "codex-work" and server.backend_name("codex-alt") == "codex-work"
+    assert str(server.codex_home("codex-work")) == "/x/.codex-work"
     with pytest.raises(server.ChatError, match="no such account"):
         server.claude_env("claude-alt")
+    assert server.migrate_settings() is False                     # next start: nothing to do
+    assert json.loads(cfg.read_text()) == new and not (tmp_path / "settings.json.bak1").exists()
 
+
+def test_older_setting_that_was_not_in_effect_is_dropped(tmp_path, monkeypatch):
+    """With an account list already in effect the old field was never used: dropped, the list unchanged."""
+    cfg = tmp_path / "settings.json"
+    cfg.write_text(json.dumps({"alt_claude_config_dir": "/x/.claude-b", "claude_homes": "main=:team=/t"}))
+    before = server.homes()
+    assert server.migrate_settings() is True
+    assert json.loads(cfg.read_text()) == {"claude_homes": "main=:team=/t"} and server.homes() == before
+    cfg.write_text(json.dumps({"alt_codex_home": "/x/codex"}))
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", "work=/w")
+    assert server.migrate_settings() is True
+    assert json.loads(cfg.read_text()) == {} and (tmp_path / "settings.json.bak1").exists()   # backups kept
+    cfg.write_text(json.dumps({"alt_codex_home": "/w/", "backend_aliases": {"old": "codex-alt"}}))
+    assert server.migrate_settings() is True                      # the list has an account on that folder
+    assert json.loads(cfg.read_text()) == {"backend_aliases": {"old": "work", "codex-alt": "work"}}
+    assert server.backend_name("codex-alt") == "work"
+
+
+def test_name_from_the_folder_does_not_take_another_account(tmp_path):
+    cfg = tmp_path / "settings.json"
+    cfg.write_text(json.dumps({"alt_claude_config_dir": "/x/codex", "alt_codex_home": "/y/codex"}))
+    server.migrate_settings()
+    new = json.loads(cfg.read_text())
+    assert new["claude_homes"] == {"claude": "", "claude-codex": "/x/codex"}   # "codex" is the default codex
+    assert new["codex_homes"] == {"codex": "", "codex-codex": "/y/codex"}
+    assert server.account_warnings() == []
+
+
+def test_old_second_login_variable_says_what_to_use(monkeypatch):
+    monkeypatch.setenv("SAMPLEPICK_ALT_CODEX_HOME", "/x")
+    assert server.homes()[1] == {"codex": ""}
+    assert any("SAMPLEPICK_CODEX_HOMES" in w for w in server.account_warnings())
 
 def test_model_reaches_the_claude_command(tmp_path, monkeypatch):
     monkeypatch.setattr(server.shutil, "which", lambda n: "/usr/bin/" + n)

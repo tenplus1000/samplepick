@@ -11,11 +11,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+def settings_path() -> Path:
+    return Path(os.environ.get("SAMPLEPICK_CONFIG") or Path.home() / ".config/samplepick/settings.json").expanduser()
+
+
 def settings() -> dict:
     """Optional per-user paths for launchers that do not load the shell environment."""
-    path = Path(os.environ.get("SAMPLEPICK_CONFIG") or Path.home() / ".config/samplepick/settings.json")
     try:
-        return json.loads(path.expanduser().read_text(encoding="utf-8"))
+        return json.loads(settings_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
 
