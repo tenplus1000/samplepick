@@ -159,7 +159,13 @@ def account_warnings() -> list[str]:
     return [_tr(f"Both Claude and Codex have an account named \"{k}\", so neither is used: rename one of them "
                 "in the settings (claude_homes / codex_homes).",
                 f"Claude 和 Codex 都有叫「{k}」的帳號，兩個都不能用：請在設定（claude_homes／codex_homes）把其中一個改名。")
-            for k in codex if k in claude]
+            for k in codex if k in claude] + \
+        [_tr(f"The Codex account \"{k}\" keeps its login in the system keyring, which the page cannot use: set "
+             "cli_auth_credentials_store = \"file\" in its config.toml and log in again.",
+             f"Codex 帳號「{k}」的登入存在系統鑰匙圈，頁面用不到：在它的 config.toml 設 "
+             "cli_auth_credentials_store = \"file\"，再登入一次。")
+         for k, folder in codex.items() if k not in claude and not accounts.codex_signed_in(accounts.codex_home(folder))
+         and accounts.codex_keyring(accounts.codex_home(folder))]
 
 
 def account_list() -> list[dict]:

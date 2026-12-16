@@ -10,8 +10,11 @@ claude_homes / codex_homes: {key: folder}; an empty folder means the program's o
 (~/.claude, ~/.codex).
 
 Works on Linux, WSL, macOS and Windows: a login is the file in the account folder, or on macOS the
-Keychain item Claude Code keeps instead; a Codex account set to keep its login in the system keyring
-counts too. Programs are found on PATH or in the usual install places.
+Keychain item Claude Code keeps instead. A Codex login kept in the system keyring is not counted:
+a page runs Codex in a private home (codex_run.py), which only a login file can follow there.
+Programs are found on PATH or in the usual install places.
+
+  parse_homes("name=folder:name=folder") -> {name: folder}   (";" between entries on Windows)
 """
 from __future__ import annotations
 
@@ -54,7 +57,14 @@ def system() -> str:
 
 # Where installers put claude / codex when a launcher's PATH does not have them.
 BIN_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin",
-            "~/AppData/Roaming/npm", "~/.claude/local")
+            "~/.volta/bin", "~/AppData/Roaming/npm", "~/.claude/local")
+
+
+def venv_program(root: Path, name: str, windows: bool | None = None) -> Path:
+    """A program in a project's .venv: bin/<name> on Linux and macOS, Scripts\\<name>.exe on Windows."""
+    if os.name == "nt" if windows is None else windows:
+        return root / ".venv" / "Scripts" / (name + ".exe")
+    return root / ".venv" / "bin" / name
 
 
 def find_program(name: str) -> str:
@@ -100,13 +110,28 @@ def claude_signed_in(home: Path) -> bool:
 
 
 def codex_signed_in(home: Path) -> bool:
-    if (home / "auth.json").is_file():
-        return True
-    try:   # login kept in the system keyring (cli_auth_credentials_store = "keyring" or "auto")
+    return (home / "auth.json").is_file()
+
+
+def codex_keyring(home: Path) -> bool:
+    """Set to keep its login in the system keyring instead of auth.json (pages cannot use it)."""
+    try:
         text = (home / "config.toml").read_text(encoding="utf-8")
     except OSError:
         return False
     return bool(re.search(r'^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"', text, re.M))
+
+
+def parse_homes(value: str, sep: str = os.pathsep) -> dict:
+    """{name: folder} from "name=folder" entries separated like PATH (":", or ";" on Windows, where
+    folders have a drive letter)."""
+    out = {}
+    for part in value.split(sep):
+        if "=" in part:
+            name, folder = part.split("=", 1)
+            if name.strip():
+                out[name.strip()] = folder.strip()
+    return out
 
 
 def claude_home(folder: str) -> Path:

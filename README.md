@@ -129,7 +129,10 @@ answers with a JSON object and this program carries out the actions. `prompt.md`
   temporary `CODEX_HOME` holding only the login files, from an empty folder, with your Codex config and
   rules ignored, every tool feature off, and Codex's own read-only sandbox; a login Codex refreshed is
   written back. Either way your `AGENTS.md`, hooks, history and config stay out (`codex_run.py`, shared
-  with highflowlab). `SAMPLEPICK_CODEX_HOME` picks the login folder (default `~/.codex`).
+  with highflowlab). `SAMPLEPICK_CODEX_HOME` picks the login folder (default `~/.codex`). A Codex account
+  counts as signed in with `auth.json`; a login kept in the system keyring (`cli_auth_credentials_store`)
+  cannot follow into the private home, so the page lists it as a warning: set
+  `cli_auth_credentials_store = "file"` in that account's `config.toml` and log in again.
 
 The chat is optional; the CLI does everything except the conversation.
 

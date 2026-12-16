@@ -118,14 +118,21 @@ def _link_or_copy(src: Path, dst: Path) -> None:
             shutil.copy2(src, dst)
 
 
-def _write_back(src: Path, dst: Path) -> None:
-    """A file codex rewrote inside the private home goes back to the account (atomically)."""
+def _read(path: Path):
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _write_back(src: Path, dst: Path, before) -> None:
+    """A file codex rewrote inside the private home goes back to the account (atomically): only when
+    this turn changed it (it differs from `before`, what was copied in) and nothing else changed the
+    account's file meanwhile (another turn's newer login is kept)."""
     if src.is_symlink() or not src.is_file():
         return
-    try:
-        if dst.is_file() and dst.read_bytes() == src.read_bytes():
-            return
-    except OSError:
+    now = _read(src)
+    if now is None or now == before or _read(dst) not in (before, None):
         return
     tmp = dst.with_name(dst.name + ".codex-run")
     shutil.copy2(src, tmp)
@@ -136,7 +143,7 @@ def run(codex: str, home, prompt: str, timeout: float, model: str = "", thread: 
         persist: bool = False, schema: dict | None = None) -> subprocess.CompletedProcess:
     """One turn. persist: the thread is kept in the account's sessions folder; thread: resume it.
     schema: the JSON schema the answer must follow."""
-    home = Path(home)
+    home = Path(os.path.abspath(os.path.expanduser(str(home))))
     with tempfile.TemporaryDirectory(prefix="codex-run-") as tmp:
         tmp = Path(tmp)
         schema_path = ""
@@ -151,8 +158,10 @@ def run(codex: str, home, prompt: str, timeout: float, model: str = "", thread: 
         work = tmp / "work"
         private.mkdir()
         work.mkdir()
+        before = {}
         for name in KEEP:
             if (home / name).is_file():
+                before[name] = _read(home / name)
                 _link_or_copy(home / name, private / name)
         if persist:
             (home / "sessions").mkdir(parents=True, exist_ok=True)
@@ -163,6 +172,7 @@ def run(codex: str, home, prompt: str, timeout: float, model: str = "", thread: 
                     target = private / "sessions" / f.relative_to(home / "sessions")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, target)
+                    before["sessions/" + target.relative_to(private / "sessions").as_posix()] = _read(f)
         env = dict(os.environ, CODEX_HOME=str(private))
         # an npm codex is a node script: its own node first on PATH (a launcher's PATH may not have it)
         env["PATH"] = str(install_root(codex) / "bin") + os.pathsep + str(Path(codex).parent) + os.pathsep + env.get("PATH", "")
@@ -171,11 +181,12 @@ def run(codex: str, home, prompt: str, timeout: float, model: str = "", thread: 
             return subprocess.run([codex, *args], input=prompt, text=True, capture_output=True, timeout=timeout,
                                   cwd=work, env=env)
         finally:
-            _write_back(private / "auth.json", home / "auth.json")
+            _write_back(private / "auth.json", home / "auth.json", before.get("auth.json"))
             if persist and (private / "sessions").is_dir() and not (private / "sessions").is_symlink():
                 # copied in: bring the new or longer thread back
                 for f in (private / "sessions").rglob("*.jsonl"):
                     if f.stat().st_mtime >= started - 1:
                         target = home / "sessions" / f.relative_to(private / "sessions")
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        _write_back(f, target)
+                        rel = "sessions/" + f.relative_to(private / "sessions").as_posix()
+                        _write_back(f, target, before.get(rel))

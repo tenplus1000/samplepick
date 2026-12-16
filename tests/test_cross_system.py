@@ -60,11 +60,16 @@ def test_claude_login_in_the_keychain_only_on_macos(tmp_path, monkeypatch, os_na
     assert accounts.claude_signed_in(home)                           # the file counts everywhere
 
 
-def test_codex_login_in_the_keyring(tmp_path):
-    (tmp_path / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    assert accounts.codex_signed_in(tmp_path)
-    (tmp_path / "config.toml").write_text('model = "x"\n')
-    assert not accounts.codex_signed_in(tmp_path)
+def test_codex_login_in_the_keyring_is_not_usable_by_the_page(tmp_path, monkeypatch):
+    """codex_run's private home can only take a login file; the page says how to switch."""
+    x1 = tmp_path / "x1"
+    x1.mkdir()
+    (x1 / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", f"work1={x1}")
+    assert accounts.codex_keyring(x1) and not accounts.codex_signed_in(x1)
+    assert any("work1" in w and "file" in w for w in server.account_warnings())
+    (x1 / "auth.json").write_text("{}")                  # logged in again with file storage
+    assert accounts.codex_signed_in(x1) and server.account_warnings() == []
 
 
 def test_program_found_outside_path(tmp_path, monkeypatch):
