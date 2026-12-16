@@ -741,6 +741,7 @@ function renderRoomChip() {
 function pickAccount(key) {
   if (BUSY) { return toast(tr("Busy, wait a moment", "正在處理，等一下")); }
   MEMBER = "";
+  if (!acct(key)) { return toast(tr("No such account: ", "沒有這個帳號：") + key); }
   if (!AGENT) { setBackend(key); return; }
   var other = vendorOf(key) !== AGENT.vendor;
   if (!other && key === BACKEND) { setBackend(key); return; }
