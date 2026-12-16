@@ -128,10 +128,10 @@ def adopt(vendor: str, sid: str, name: str, room: str, account: str, home: Path,
         data = {"account": account, "home": str(home), "model": model or None, "effort": None}
     _write(vendor, sid, data)
     _room("join", room, "--kind", vendor, "--name", name, sid=sid)
-    if vendor == "codex":
-        # a Codex member without a window is woken only once someone else marks it online (then the
-        # rooms server records it as a background member); the member marking itself does not count
-        set_online(name, sid, True, room)
+    # online right away, also when it comes back still marked off from last time. A Codex member without a
+    # window is woken only once someone else marks it online (then the rooms server records it as a
+    # background member; the member marking itself does not count); Claude marks itself
+    set_online(name, sid, True, room if vendor == "codex" else "")
 
 
 def set_account(vendor: str, sid: str, account: str, old_home: Path, new_home: Path):

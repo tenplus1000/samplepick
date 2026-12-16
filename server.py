@@ -32,6 +32,7 @@ PROMPT = config.asset("prompt.md")
 TIMEOUT = 180
 MAX_EXTRA_ROUNDS = 3  # look -> ask -> reply is common
 LOCK = __import__("threading").Lock()
+ROOM_LOCK = __import__("threading").Lock()   # sending to and polling the room: not held during a model call
 
 
 class ChatError(Exception):
@@ -449,12 +450,29 @@ def seed(c: dict, key: str, model: str) -> dict:
     return ag
 
 
+def saved_on_disk(ag: dict) -> bool:
+    """Is the session the room would resume really saved under its account? (A CLI can hand back an id
+    without saving it, e.g. when the login folder is read-only.) Claude: <home>/projects/*/<id>.jsonl;
+    Codex: <home>/sessions/<y>/<m>/<d>/*<id>.jsonl."""
+    home = account(ag["account"])["home"]
+    found = (home / "projects").glob(f"*/{ag['id']}.jsonl") if ag["vendor"] == "claude" else \
+        (home / "sessions").glob(f"*/*/*/*{ag['id']}.jsonl")
+    return bool(ag.get("id")) and any(p.is_file() and p.stat().st_size for p in found)
+
+
 def catch_up(c: dict, ag: dict):
     """Messages said on the page (stateless) since the session last saw the conversation go in first."""
     later = [m for m in c["messages"][ag.get("seen", 0):] if m["role"] in ("user", "assistant", "result")]
     if later:
-        session_turn(ag, "Said on the page while you were out of the room (for context, do not reply to it now; "
-                         "reply with one line):\n\n" + transcript(later).rsplit("\n\n[ASSISTANT]\n", 1)[0])
+        try:
+            session_turn(ag, "Said on the page while you were out of the room (for context, do not reply to it now; "
+                             "reply with one line):\n\n" + transcript(later).rsplit("\n\n[ASSISTANT]\n", 1)[0])
+        except ChatError as e:
+            if "active writer" in str(e):
+                raise ValueError("The rooms server still holds this Codex conversation open from its last time in the "
+                                 "room, so what was said on the page since then cannot be passed to it. It was not "
+                                 "added to the room; the page conversation is unchanged. Try again in a few minutes.") from e
+            raise
     ag["seen"] = len(c["messages"])
 
 
@@ -511,8 +529,14 @@ def to_room(cid: str, name: str, key: str = "", model=None) -> dict:
         raise ValueError("it is already in the room")
     if any(m["name"] == name and m["session"] != ag.get("id") for m in r["members"]):
         raise ValueError(f"the room already has a member called {name}")
-    key = backend_name(key or c.get("backend") or "")
-    model = c.get("model") or "" if model is None else str(model)
+    if ag or any(m["role"] == "user" for m in c["messages"]):
+        # a conversation that has talked goes in with the account and model it last really used (the page's
+        # current pick may have changed since without a message being sent); only an empty one takes the pick
+        key = backend_name(c.get("backend") or key)
+        model = c.get("model") or ""
+    else:
+        key = backend_name(key or c.get("backend") or "")
+        model = c.get("model") or "" if model is None else str(model)
     if ag and ag.get("vendor") != vendor_of(key):
         ag = {}
     if not ag:
@@ -524,6 +548,10 @@ def to_room(cid: str, name: str, key: str = "", model=None) -> dict:
             ag["account"] = key
         ag["model"] = model
         catch_up(c, ag)
+    if not saved_on_disk(ag):
+        raise ValueError(f"{ag['vendor']} gave back a conversation id, but the conversation is not saved under "
+                         f"{account(ag['account'])['home']}, so the room could not resume it. It was not added to the "
+                         "room and the page conversation is unchanged. Check that this account can write its folder.")
     acct = account(ag["account"])
     room_link.adopt(ag["vendor"], ag["id"], name, r["id"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
                     acct["home"], ag["cwd"], ag.get("model") or "")
@@ -620,7 +648,13 @@ def room_send(cid: str, text: str, name: str = "", selected=()) -> dict:
     c = sp.load_conv(cid) or c
     c["messages"].append(user)
     if not own:
-        c.setdefault("watch", []).append({"name": name, "since": seq, "until": time.time() + WATCH_OTHER})
+        watches = c.setdefault("watch", [])
+        existing = next((w for w in watches if not w.get("own") and w.get("name") == name), None)
+        if existing:
+            existing["until"] = max(float(existing.get("until", 0)), time.time() + WATCH_OTHER)
+            existing["pending"] = int(existing.get("pending", 1)) + 1
+        else:
+            watches.append({"name": name, "since": seq, "until": time.time() + WATCH_OTHER, "pending": 1})
     if not c.get("renamed") and sum(m["role"] == "user" for m in c["messages"]) == 1 and sp.title_from(text):
         c["title"] = sp.title_from(text)
     sp.save_conv(c)
@@ -639,18 +673,27 @@ def poll(cid: str, n: int) -> dict:
     members = _members() if c.get("agent") else {}
     changed = sync_room(c, members) if c.get("agent") else False
     keep = []
+    replies_by_seq = {}
+    seen = {int(m["seq"]) for m in c["messages"] if m.get("role") == "assistant" and m.get("seq") is not None}
     for w in c.get("watch", []):
         try:
             got = room_bridge.replies(w["name"], int(w["since"]))
         except Exception:
             got = []
         for r in got:
-            c["messages"].append({"role": "assistant", "from": w["name"], "seq": r["seq"],
-                                  "text": re.sub(r"^(?:@\S+\s*)+", "", r["text"])})
-            w["since"] = max(int(w["since"]), r["seq"])
+            seq = int(r["seq"])
+            if seq not in seen:   # a room message comes in once, also when two watches see it
+                replies_by_seq.setdefault(seq, {"role": "assistant", "from": w["name"], "seq": seq,
+                                                "text": re.sub(r"^(?:@\S+\s*)+", "", r["text"])})
+            w["since"] = max(int(w["since"]), seq)
+        if got:   # one watch per member, waiting for as many replies as messages were sent to it
+            w["pending"] = max(0, int(w.get("pending", 1)) - len(got))
             changed = True
-        if w.get("own") or (not got and time.time() < w.get("until", 0)):
+        if w.get("own") or (int(w.get("pending", 1)) > 0 and time.time() < w.get("until", 0)):
             keep.append(w)
+    if replies_by_seq:
+        c["messages"].extend(replies_by_seq[seq] for seq in sorted(replies_by_seq))
+        changed = True
     if changed or len(keep) != len(c.get("watch", [])):
         c["watch"] = keep
         sp.save_conv(c)
@@ -853,7 +896,8 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/talks/poll":
             q = parse_qs(u.query)
             try:
-                self._json(poll(q.get("id", [""])[0], int(q.get("n", ["0"])[0] or 0)))
+                with ROOM_LOCK:
+                    self._json(poll(q.get("id", [""])[0], int(q.get("n", ["0"])[0] or 0)))
             except ValueError as e:
                 self._json({"error": str(e)}, 400)
         elif u.path == "/api/audio":
@@ -944,8 +988,9 @@ class H(BaseHTTPRequestHandler):
                            {"id": c["id"], "backend": c["backend"], "model": c.get("model") or "",
                             "agent": public_agent(c.get("agent"))})
             elif p == "/api/room/send":
-                self._json(room_send(str(b.get("id") or ""), str(b.get("text") or ""), str(b.get("name") or ""),
-                                     b.get("selected") or []))
+                with ROOM_LOCK:
+                    self._json(room_send(str(b.get("id") or ""), str(b.get("text") or ""), str(b.get("name") or ""),
+                                         b.get("selected") or []))
             elif p == "/api/folders/rename":
                 r = sp.rename_folder(str(b.get("old") or ""), str(b.get("new") or ""))
                 r["folders"] = sp.folders()

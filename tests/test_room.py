@@ -16,6 +16,7 @@ class FakeRoom:
         self.posts = []     # (seq, from_name, text)
         self.seq = 10
         self.calls = []
+        self.left = {}      # session -> off mark of members moved out
 
     def room(self):
         return {"id": "R1", "name": "test room",
@@ -39,11 +40,15 @@ class FakeRoom:
         if not sid:   # as the user: find the member by name
             sid = next(s for s, m in self.members.items() if m["name"] == args[1])
         if args[0] == "join":
-            self.members[sid] = {"name": args[args.index("--name") + 1], "kind": args[args.index("--kind") + 1], "off": False}
+            # like the rooms server: coming back keeps the off mark it left with
+            self.members[sid] = {"name": args[args.index("--name") + 1], "kind": args[args.index("--kind") + 1],
+                                 "off": self.left.pop(sid, False)}
         elif args[0] in ("on", "off"):
             self.members[sid]["off"] = args[0] == "off"
         elif args[0] == "move":
-            self.members.pop(sid, None)
+            gone = self.members.pop(sid, None)
+            if gone:
+                self.left[sid] = gone["off"]
 
 
 @pytest.fixture
@@ -64,11 +69,16 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server.room_bridge, "_call", lambda *a, **k: [{"seq": fake.seq}])
     monkeypatch.setattr(room_link, "_room", fake.room_cmd)
     turns = []
+    codex_saved = {"value": True}
 
     def turn(ag, text, new=False):
         turns.append((dict(ag), text, new))
         if new and ag["vendor"] == "codex":
             ag["id"] = "thread-1"
+            if codex_saved["value"]:
+                sessions = server.account(ag["account"])["home"] / "sessions" / "2026" / "12" / "17"
+                sessions.mkdir(parents=True, exist_ok=True)
+                (sessions / f"rollout-thread-{ag['id']}.jsonl").write_text("{}\n")
         if new and ag["vendor"] == "claude":   # claude writes its record under the login folder
             home = server.account(ag["account"])["home"]
             (home / "projects" / "-repo").mkdir(parents=True, exist_ok=True)
@@ -76,7 +86,7 @@ def env(tmp_path, monkeypatch):
         return "ready"
     monkeypatch.setattr(server, "session_turn", turn)
     monkeypatch.setattr(server, "RUNNER", lambda b, p: '{"reply":"ok","actions":[]}')
-    return {"fake": fake, "turns": turns, "c1": c1, "c2": c2, "tmp": tmp_path}
+    return {"fake": fake, "turns": turns, "c1": c1, "c2": c2, "tmp": tmp_path, "codex_saved": codex_saved}
 
 
 def test_cli_pinned_to_its_conversation(env, monkeypatch, capsys):
@@ -117,6 +127,13 @@ def test_call_to_room_opens_a_session_and_joins(env):
         server.to_room(c["id"], "piano")
 
 
+def test_a_conversation_that_talked_goes_in_with_what_it_last_used(env):
+    c = sp.new_conv()
+    server.chat("a warm piano loop", "c2", model="haiku")
+    c = server.to_room(c["id"], "piano", "x1", "gpt-x")   # the page's pick changed, nothing sent since
+    assert (c["agent"]["vendor"], c["agent"]["account"], c["agent"]["model"]) == ("claude", "c2", "haiku")
+
+
 def test_codex_member_file(env):
     c = sp.new_conv()
     c = server.to_room(c["id"], "drums", "x2", "gpt-x")
@@ -124,6 +141,60 @@ def test_codex_member_file(env):
     member = json.loads((env["tmp"] / "state" / "codex-members" / "thread-1.json").read_text())
     assert member == {"account": "x2", "home": str(env["tmp"] / "x2"), "model": "gpt-x", "effort": None}
     assert (("on", "drums", "--room", "R1"), "") in env["fake"].calls   # marked online by the user
+
+
+def test_codex_without_saved_session_is_not_registered(env):
+    env["codex_saved"]["value"] = False
+    c = sp.new_conv()
+    with pytest.raises(ValueError, match="not saved under.*not added to the room"):
+        server.to_room(c["id"], "drums", "x2", "gpt-x")
+
+    saved = sp.load_conv(c["id"])
+    assert not saved.get("agent")
+    assert env["fake"].members == {}
+    assert not (env["tmp"] / "state" / "codex-members" / "thread-1.json").exists()
+
+
+def test_claude_without_saved_session_is_not_registered(env, monkeypatch):
+    monkeypatch.setattr(server, "session_turn", lambda ag, text, new=False: "ready")   # writes nothing
+    c = sp.new_conv()
+    with pytest.raises(ValueError, match="not saved under.*not added to the room"):
+        server.to_room(c["id"], "keys", "c1", "")
+    assert not sp.load_conv(c["id"]).get("agent") and env["fake"].members == {}
+
+
+@pytest.mark.parametrize("key", ["c1", "x1"])
+def test_called_back_in_catches_up_and_is_online(env, key):
+    c = server.to_room(sp.new_conv()["id"], "keys", key, "")
+    sid = c["agent"]["id"]
+    server.set_online(c["id"], False)
+    room_link.move_out("keys", sid)            # moved out still marked off
+    server.poll(c["id"], 0)                    # the page notices it is out
+    sp.switch_conv(c["id"])
+    server.chat("a brighter one", key)
+    n = len(env["turns"])
+    c = server.to_room(c["id"], "keys", key, "")
+    assert c["agent"]["id"] == sid
+    caught = env["turns"][n:]
+    assert len(caught) == 1 and caught[0][2] is False and "a brighter one" in caught[0][1]
+    assert env["fake"].members[sid]["off"] is False   # online again, not left off from last time
+    assert server.public_agent(c["agent"])["on"] is True
+
+
+def test_codex_still_held_by_the_room_is_not_called_back(env, monkeypatch):
+    c = server.to_room(sp.new_conv()["id"], "drums", "x1", "")
+    server.set_online(c["id"], False)
+    room_link.move_out("drums", c["agent"]["id"])
+    server.poll(c["id"], 0)
+    sp.switch_conv(c["id"])
+    server.chat("more snare", "x1")
+
+    def held(ag, text, new=False):
+        raise server.ChatError("codex: thread thread-1 already has an active writer")
+    monkeypatch.setattr(server, "session_turn", held)
+    with pytest.raises(ValueError, match="still holds.*not added to the room"):
+        server.to_room(c["id"], "drums", "x1", "")
+    assert sp.load_conv(c["id"])["agent"]["room"] == "" and c["agent"]["id"] not in env["fake"].members
 
 
 def test_vendor_locked_while_online_then_moves_out_into_a_new_conversation(env):
@@ -178,6 +249,21 @@ def test_another_member_gets_the_binding(env):
     env["fake"].say("helper", "on it")
     got = server.poll(c["id"], 0)
     assert got["messages"][-1]["from"] == "helper" and got["waiting"] == []
+
+
+def test_two_messages_to_another_member_bring_each_reply_once(env):
+    c = sp.new_conv()
+    server.room_send(c["id"], "find me a bass", name="helper")
+    server.room_send(c["id"], "and a kick", name="helper")
+    assert len(sp.load_conv(c["id"])["watch"]) == 1
+    env["fake"].say("helper", "bass: 1 and 2")
+    got = server.poll(c["id"], 0)
+    assert [m["text"] for m in got["messages"] if m.get("from")] == ["bass: 1 and 2"]
+    assert got["waiting"] == ["helper"]           # still waiting for the second answer
+    env["fake"].say("helper", "kick: 5")
+    got = server.poll(c["id"], 0)
+    assert [m["text"] for m in got["messages"] if m.get("from")] == ["bass: 1 and 2", "kick: 5"]
+    assert got["waiting"] == [] and server.poll(c["id"], got["count"])["messages"] == []
 
 
 def test_moved_out_elsewhere_goes_back_to_not_in_room(env):

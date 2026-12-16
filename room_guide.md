@@ -9,6 +9,14 @@ The command is bound to the page's conversation @TALK@ ("@TITLE@"), its data fol
 folders (@ROOT@). I always run it exactly like this, with the variables in front, so I never touch another
 conversation or another data folder, even when the page has another conversation open.
 
+## Boundaries in the room
+
+- I work only through the command above. I do not change the Sample Pick program, its tests or its settings,
+  and I do not commit anything.
+- I act only on room messages that @ my exact member name. A name that merely starts with mine (mine plus
+  more characters) is another member; messages for others are not requests for me, even when they talk about
+  code, tests or the repository.
+
 ## Commands (each prints JSON)
 
 - `ask "Does sample #{n} …?" --slot bells --type loop --words bell piano --key "" --bpm ""`: ask the picking

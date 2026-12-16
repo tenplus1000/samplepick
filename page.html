@@ -1098,7 +1098,7 @@ function callToRoom(t) {
     if (!name) { return; }
     var cur = t.id === CUR;
     var key = cur ? BACKEND : (t.backend || BACKEND), model = cur ? MODEL : (t.model || "");
-    toast(tr("Opening the conversation with ", "正在用 ") + key + " " + modelLabel(key, model) + tr(" and calling it in… (can take a minute)", " 開對話並叫進房間…（可能要一兩分鐘）"));
+    toast(tr("Opening the conversation and calling it in… (can take a minute)", "正在開對話並叫進房間…（可能要一兩分鐘）"));
     api("/api/talks/to-room", {id: t.id, name: name, backend: key, model: model}).then(function (r) {
       if (r.error) { return toast(r.error); }
       TALKS = r.talks || TALKS;
@@ -1107,7 +1107,8 @@ function callToRoom(t) {
         api("/api/state").then(function (s) { if (s.id === CUR) { loadConv(s); } });
       }
       loadAgents();
-      toast("@" + name + tr(" is in room ", " 進了房間 ") + ROOM.id);
+      var ag = r.agent || {};
+      toast("@" + name + tr(" is in room ", " 進了房間 ") + ROOM.id + (ag.account ? tr(" (", "（") + ag.account + " " + modelLabel(ag.account, ag.model || "") + tr(")", "）") : ""));
     });
   });
 }
