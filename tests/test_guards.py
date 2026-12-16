@@ -245,3 +245,53 @@ def test_write_settings_keeps_permissions_and_a_backup(tmp_path):
     assert [(p.name, p.stat().st_mode & 0o777) for p in sorted(tmp_path.iterdir())] == \
         [("settings.json", 0o600), ("settings.json.bak", 0o600), ("settings.json.bak1", 0o600)]
     assert (tmp_path / "settings.json.bak").read_text() == '{"a": 1}' and '"a": 3' in cfg.read_text()
+
+
+SOURCES = ("none", "variable", "settings", "rooms")
+
+
+@pytest.mark.parametrize("claude", [(s, o) for s in SOURCES for o in ("absent", "listed", "elsewhere")])
+@pytest.mark.parametrize("codex", [(s, o) for s in SOURCES for o in ("absent", "listed", "elsewhere")])
+def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch, claude, codex):
+    """Every source of accounts for each vendor (none, a SAMPLEPICK_*_HOMES variable, the settings' own list,
+    the rooms tool's list), with the old second-login field absent, on a folder in that list, or elsewhere:
+    every account and every name (the old <vendor>-alt, an alias of the user's pointing at it) seen before the
+    rewrite still reaches the same folder of the same vendor after it, and at the next start too (when a
+    variable given for one start is gone)."""
+    import server
+    cfg, rooms, data = tmp_path / "settings.json", {}, {"backend_aliases": {}}
+    for vendor, (source, old) in (("claude", claude), ("codex", codex)):
+        f = lambda n: str(tmp_path / vendor / n)
+        mate = "team" if vendor == "claude" else "studio"
+        listed = f"{vendor[:2]}1={f('one')}:{mate}={f(mate)}"   # the old folder elsewhere is .team: either name taken
+        if source == "variable":
+            monkeypatch.setenv(f"SAMPLEPICK_{vendor.upper()}_HOMES", listed)
+        elif source == "settings":
+            data[f"{vendor}_homes"] = listed
+        elif source == "rooms":
+            rooms[f"ROOMS_{vendor.upper()}_HOMES"] = listed
+        if old != "absent":
+            data[server._OLD_SECOND[vendor]] = f(mate) if old == "listed" else str(tmp_path / "w" / vendor / ".team")
+            data["backend_aliases"][f"my-{vendor}"] = f"{vendor}-alt"
+    data["extra_codex_homes"] = {"spare": str(tmp_path / "spare")}
+    monkeypatch.setattr(server.room_link, "rooms_env", lambda: rooms)
+    cfg.write_text(__import__("json").dumps(data))
+
+    def where(name):
+        key = server.backend_name(name)
+        acc = server.account(key)
+        return acc["vendor"], os.path.realpath(acc["home"])
+
+    before = {n: where(n) for n in [*server.homes()[0], *server.homes()[1]]}
+    kept = {}
+    for vendor, key in server._OLD_SECOND.items():
+        if key in data:
+            home = server.accounts.claude_home if vendor == "claude" else server.accounts.codex_home
+            kept[f"{vendor}-alt"] = kept[f"my-{vendor}"] = (vendor, os.path.realpath(home(data[key])))
+    assert server.migrate_settings() is bool(kept)
+    after = {**before, **kept}
+    assert {n: where(n) for n in after} == after
+    for vendor in ("claude", "codex"):
+        monkeypatch.delenv(f"SAMPLEPICK_{vendor.upper()}_HOMES", raising=False)
+    assert {n: where(n) for n in kept} == kept
+    assert server.account_warnings() == []

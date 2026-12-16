@@ -201,24 +201,33 @@ def test_older_setting_on_a_rooms_folder_keeps_following_the_rooms_tool(tmp_path
     assert server.migrate_settings() is False
 
 
-def test_older_setting_beside_a_rooms_list_without_its_folder_is_dropped(tmp_path, monkeypatch):
-    """With the rooms tool's list in use the old field was never read: it goes, and no list is frozen."""
+def test_older_setting_beside_a_rooms_list_without_its_folder_is_kept_as_extra(tmp_path, monkeypatch):
+    """The rooms tool's list is in use and the old folder is not in it: the old account goes into
+    extra_codex_homes, added after that list, so the room's accounts still follow it (a fifth one shows up)
+    and the old names, a user's own alias too, stay on that Codex folder."""
     cfg = tmp_path / "settings.json"
-    monkeypatch.setattr(server.room_link, "rooms_env", lambda: {"ROOMS_CODEX_HOMES": "x1=:x2=/w"})
-    cfg.write_text(json.dumps({"alt_codex_home": "/elsewhere"}))
+    rooms = {"ROOMS_CLAUDE_HOMES": "c1=:c2=/c", "ROOMS_CODEX_HOMES": "x1=:x2=/w"}
+    monkeypatch.setattr(server.room_link, "rooms_env", lambda: rooms)
+    cfg.write_text(json.dumps({"alt_codex_home": "/elsewhere/.studio", "backend_aliases": {"mine": "codex-alt"}}))
     assert server.migrate_settings() is True
-    assert json.loads(cfg.read_text()) == {} and server.homes()[1] == {"x1": "", "x2": "/w"}
+    assert json.loads(cfg.read_text()) == {"extra_codex_homes": {"studio": "/elsewhere/.studio"},
+                                           "backend_aliases": {"mine": "studio", "codex-alt": "studio"}}
+    assert server.homes()[1] == {"x1": "", "x2": "/w", "studio": "/elsewhere/.studio"}
+    rooms["ROOMS_CODEX_HOMES"] += ":x3=/x3"                                    # added in the rooms tool later
+    assert list(server.homes()[1]) == ["x1", "x2", "x3", "studio"]
+    for old in ("mine", "codex-alt"):
+        assert server.backend_name(old) == "studio" and server.vendor_of(old) == "codex"
+    assert server.migrate_settings() is False
 
 
-def test_older_setting_joins_the_settings_own_list(tmp_path):
-    cfg = tmp_path / "settings.json"
-    cfg.write_text(json.dumps({"alt_claude_config_dir": "/x/.claude-b", "claude_homes": "main=:team=/t"}))
-    assert server.migrate_settings() is True
-    assert json.loads(cfg.read_text()) == {"claude_homes": {"main": "", "team": "/t", "claude-b": "/x/.claude-b"},
-                                           "backend_aliases": {"claude-alt": "claude-b"}}
-    cfg.write_text(json.dumps({"alt_claude_config_dir": "/t", "claude_homes": "main=:team=/t"}))
-    assert server.migrate_settings() is True                      # already there: only the old name follows it
-    assert json.loads(cfg.read_text()) == {"claude_homes": "main=:team=/t", "backend_aliases": {"claude-alt": "team"}}
+def test_extra_accounts_are_added_after_the_list_in_use(tmp_path, monkeypatch):
+    (tmp_path / "settings.json").write_text(json.dumps({"extra_claude_homes": "more=/m:claude=/x"}))
+    assert server.homes()[0] == {"claude": "", "more": "/m"}                  # after the default login, which keeps its name
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", "a=/a")
+    assert server.homes()[0] == {"a": "/a", "more": "/m", "claude": "/x"}     # after a variable's list
+    monkeypatch.setattr(server.room_link, "rooms_env", lambda: {"ROOMS_CLAUDE_HOMES": "more=/r"})
+    monkeypatch.delenv("SAMPLEPICK_CLAUDE_HOMES")
+    assert server.homes()[0] == {"more": "/r", "claude": "/x"}                # a name in the list keeps it
 
 
 def test_older_setting_with_a_rooms_list_for_the_other_vendor_only(tmp_path, monkeypatch):

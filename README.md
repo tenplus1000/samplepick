@@ -141,15 +141,19 @@ the top bar. Name them in settings as `claude_homes` and `codex_homes`, each `"n
 (or a `{"name": "folder"}` object; an empty folder is the program's default login), or with
 `SAMPLEPICK_CLAUDE_HOMES` / `SAMPLEPICK_CODEX_HOMES`. Without them it uses the agent-rooms install's
 `ROOMS_CLAUDE_HOMES` / `ROOMS_CODEX_HOMES` when there is one (same names as the room), else one default
-login per backend.
+login per backend. `extra_claude_homes` / `extra_codex_homes` in settings (same format) add accounts after
+whichever of these lists is in use instead of replacing it; a name the list already has keeps its own folder.
 
 Older versions took a second login from `alt_claude_config_dir` / `alt_codex_home` in the settings. The page
 removes those once when it starts, keeping the old file next to it as `settings.json.bak` (same permissions).
 The accounts keep coming from where they are set up: when the settings' own `claude_homes` / `codex_homes`, or
-else the rooms tool's list, is in use, no list is written (the old field was not read then); an account on the
-same folder there takes over the old name, and a folder missing from the settings' own list is added to it.
-Only with no such list is `claude_homes` / `codex_homes` written: the default login plus that folder, named
-after the folder (`~/.codex-work` -> `codex-work`) without taking any account name in use. Conversations saved under the
+else the rooms tool's list, is in use, no list is written (the old field was not read then). An account on the
+same folder there (or in `extra_*_homes`) takes over the old name; a folder found nowhere goes into
+`extra_claude_homes` / `extra_codex_homes`, so it stays and accounts added to that list later still show up. The
+same happens with only a `SAMPLEPICK_*_HOMES` variable, which lasts one start. Only with no list at all is
+`claude_homes` / `codex_homes` written: the default login plus that folder. A new name comes from the folder
+(`~/.codex-work` -> `codex-work`) without taking any account name in use for either backend, and your own
+`backend_aliases` that pointed at the old account follow it. Conversations saved under the
 old account still find it. `SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` / `SAMPLEPICK_ALT_CODEX_HOME` are no longer
 read; the page says so when they are set.
 

@@ -125,12 +125,16 @@ def _parse_homes(value) -> dict:
 def _vendor_homes(vendor: str) -> dict:
     """{account name: folder} for one vendor, from the first of: SAMPLEPICK_<VENDOR>_HOMES, the settings'
     <vendor>_homes, the rooms tool's ROOMS_<VENDOR>_HOMES (same names as the room uses), or the program's own
-    default login named after the vendor (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME pick its folder)."""
-    for value in _homes_sources(vendor):
-        homes_ = _parse_homes(value)
-        if homes_:
-            return homes_
-    return {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")}
+    default login named after the vendor (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME pick its folder);
+    then the settings' extra_<vendor>_homes, added after whichever list that is (a name already in it keeps it)."""
+    homes_ = next((h for h in map(_parse_homes, _homes_sources(vendor)) if h),
+                  {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")})
+    return {**homes_, **{k: v for k, v in _extra_homes(vendor).items() if k not in homes_}}
+
+
+def _extra_homes(vendor: str, data: dict | None = None) -> dict:
+    data = config.settings() if data is None else data
+    return _parse_homes(data.get(f"extra_{vendor}_homes"))
 
 
 _DEFAULT_ENV = {"claude": "SAMPLEPICK_CLAUDE_CONFIG_DIR", "codex": "SAMPLEPICK_CODEX_HOME"}
@@ -159,11 +163,13 @@ def _write_like(path: Path, text: str, mode: int) -> None:
 def migrate_settings() -> bool:
     """Older settings named a second login alt_claude_config_dir / alt_codex_home; removed once, at start.
     The accounts keep following where they are set up: when a lasting list is in use for that vendor (the
-    settings' own <vendor>_homes, else the rooms tool's ROOMS_<VENDOR>_HOMES), the old field was never read
-    and no list is written; an account on the same folder in it takes the old name (backend_aliases). A
-    folder not in the settings' own list is added to it. Only with no lasting list (none at all, or just a
-    SAMPLEPICK_*_HOMES variable for this start) is <vendor>_homes written: the default login plus the old
-    folder, which is named after the folder (".codex-work" -> "codex-work") clear of every account name in
+    settings' own <vendor>_homes, else the rooms tool's ROOMS_<VENDOR>_HOMES), no list is written; an account
+    on the same folder (in it or in extra_<vendor>_homes) takes the old name (backend_aliases), and a folder in
+    neither goes into extra_<vendor>_homes, which is added after whichever list is in use, so the old account
+    stays and accounts added to that list later still show up. A SAMPLEPICK_*_HOMES variable lasts one start,
+    so with only that the folder also goes into extra_<vendor>_homes (seen beside the variable's accounts now,
+    beside the default login later). Only with no list at all is <vendor>_homes written: the default login
+    plus the old folder. A new name comes from the folder (".codex-work" -> "codex-work") clear of every account name in
     use for either vendor. The file is backed up first (settings.json.bak); both keep the old file's
     permissions from the moment they exist. Returns whether the file was rewritten."""
     path = config.settings_path()
@@ -175,7 +181,9 @@ def migrate_settings() -> bool:
         return False
     if not isinstance(data, dict) or not any(k in data for k in _OLD_SECOND.values()):
         return False
-    taken = set(_OLD_SECOND) | {n for v in _OLD_SECOND for src in _homes_sources(v, data) for n in _parse_homes(src)}
+    taken = set(_OLD_SECOND) | {n for v in _OLD_SECOND
+                                for src in (*_homes_sources(v, data), data.get(f"extra_{v}_homes"))
+                                for n in _parse_homes(src)}
     aliases = dict(data.get("backend_aliases") or {})
     for vendor, key in _OLD_SECOND.items():
         folder = str(data.pop(key, "") or "")
@@ -184,15 +192,16 @@ def migrate_settings() -> bool:
         env, saved, room = (_parse_homes(v) for v in _homes_sources(vendor, data))
         lasting = saved or room
         homes_ = dict(lasting or {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")})
-        name = next((n for n, f in homes_.items() if _same_folder(vendor, f, folder)), "")
-        if not name and room and not saved:
-            continue          # the rooms tool's list was in use: the old field was never read, nothing to keep
+        extra = _extra_homes(vendor, data)
+        name = next((n for n, f in [*homes_.items(), *extra.items()] if _same_folder(vendor, f, folder)), "")
         if not name:
             base = Path(folder.rstrip("/\\")).name.lstrip(".") or vendor
             name = next(n for n in [base, f"{vendor}-{base}"] + [f"{vendor}-{base}-{i}" for i in range(2, 99)]
                         if n not in taken)
-            homes_[name] = folder
-            data[f"{vendor}_homes"] = homes_
+            if lasting or env:   # kept without freezing a list: it is added after whichever list is in use
+                data[f"extra_{vendor}_homes"] = {**extra, name: folder}
+            else:
+                data[f"{vendor}_homes"] = {**homes_, name: folder}
         taken.add(name)
         old = vendor + "-alt"     # the name the older versions gave that second account
         aliases = {k: (name if v == old else v) for k, v in aliases.items() if k != name}
@@ -227,8 +236,8 @@ def homes() -> tuple[dict, dict]:
 def account_warnings() -> list[str]:
     claude, codex = _vendor_homes("claude"), _vendor_homes("codex")
     return [_tr(f"Both Claude and Codex have an account named \"{k}\", so neither is used: rename one of them "
-                "in the settings (claude_homes / codex_homes).",
-                f"Claude 和 Codex 都有叫「{k}」的帳號，兩個都不能用：請在設定（claude_homes／codex_homes）把其中一個改名。")
+                "in the settings (claude_homes / codex_homes / extra_claude_homes / extra_codex_homes).",
+                f"Claude 和 Codex 都有叫「{k}」的帳號，兩個都不能用：請在設定（claude_homes／codex_homes／extra_claude_homes／extra_codex_homes）把其中一個改名。")
             for k in codex if k in claude] + \
         [_tr(f"The Codex account \"{k}\" keeps its login in the system keyring, which the page cannot use: set "
              "cli_auth_credentials_store = \"file\" in its config.toml and log in again.",
