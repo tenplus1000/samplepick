@@ -162,13 +162,15 @@ def _write_like(path: Path, text: str, mode: int) -> None:
 
 
 def migrate_settings() -> bool:
-    """Older settings named a second login alt_claude_config_dir / alt_codex_home. Rewritten once, at start,
-    into claude_homes / codex_homes: the accounts that were in use without the *_HOMES variables (the
-    settings' own list, else the rooms tool's, else the default login), plus the old folder. A folder already
-    in that list keeps its name there; otherwise it is named after the folder (".codex-work" -> "codex-work"),
-    clear of every account name in use for either vendor. backend_aliases that pointed at the old second
-    account follow it. The file is backed up first (settings.json.bak), both with the old file's permissions.
-    Returns whether the file was rewritten."""
+    """Older settings named a second login alt_claude_config_dir / alt_codex_home; removed once, at start.
+    The accounts keep following where they are set up: when a lasting list is in use for that vendor (the
+    settings' own <vendor>_homes, else the rooms tool's ROOMS_<VENDOR>_HOMES), the old field was never read
+    and no list is written; an account on the same folder in it takes the old name (backend_aliases). A
+    folder not in the settings' own list is added to it. Only with no lasting list (none at all, or just a
+    SAMPLEPICK_*_HOMES variable for this start) is <vendor>_homes written: the default login plus the old
+    folder, which is named after the folder (".codex-work" -> "codex-work") clear of every account name in
+    use for either vendor. The file is backed up first (settings.json.bak); both keep the old file's
+    permissions from the moment they exist. Returns whether the file was rewritten."""
     path = config.settings_path()
     try:
         text = path.read_text(encoding="utf-8")
@@ -185,30 +187,39 @@ def migrate_settings() -> bool:
         if not folder:
             continue
         env, saved, room = (_parse_homes(v) for v in _homes_sources(vendor, data))
-        homes_ = dict(saved or room or {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")})
+        lasting = saved or room
+        homes_ = dict(lasting or {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")})
         name = next((n for n, f in homes_.items() if _same_folder(vendor, f, folder)), "")
+        if not name and room and not saved:
+            continue          # the rooms tool's list was in use: the old field was never read, nothing to keep
         if not name:
             base = Path(folder.rstrip("/\\")).name.lstrip(".") or vendor
             name = next(n for n in [base, f"{vendor}-{base}"] + [f"{vendor}-{base}-{i}" for i in range(2, 99)]
                         if n not in taken)
             homes_[name] = folder
+            data[f"{vendor}_homes"] = homes_
         taken.add(name)
-        data[f"{vendor}_homes"] = homes_
         old = vendor + "-alt"     # the name the older versions gave that second account
         aliases = {k: (name if v == old else v) for k, v in aliases.items() if k != name}
         aliases.setdefault(old, name)
     if aliases:
         data["backend_aliases"] = aliases
+    write_settings(path, data, text, mode)
+    return True
+
+
+def write_settings(path: Path, data: dict, old_text: str, mode: int) -> None:
+    """Replace the settings file: the old text is kept as settings.json.bak (.bak1, .bak2 ... when there is
+    one already), and the new file and the backup both have the old file's permissions from the start."""
     backup = path.with_name(path.name + ".bak")
     i = 1
     while backup.exists():
         backup, i = path.with_name(f"{path.name}.bak{i}"), i + 1
-    _write_like(backup, text, mode)
+    _write_like(backup, old_text, mode)
     tmp = path.with_name(path.name + ".tmp")
     tmp.unlink(missing_ok=True)
     _write_like(tmp, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode)
     os.replace(tmp, path)
-    return True
 
 
 def homes() -> tuple[dict, dict]:

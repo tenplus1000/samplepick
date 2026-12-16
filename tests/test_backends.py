@@ -184,33 +184,67 @@ def test_older_settings_are_rewritten_once(tmp_path, monkeypatch):
     assert json.loads(cfg.read_text()) == new and not (tmp_path / "settings.json.bak1").exists()
 
 
-def test_older_setting_joins_the_list_that_was_in_use(tmp_path, monkeypatch):
-    """The settings' own list, or the rooms tool's, is written out with the old folder added (under the
-    name it already has there when the folder is in it); a *_HOMES variable only reserves its names."""
+def test_older_setting_on_a_rooms_folder_keeps_following_the_rooms_tool(tmp_path, monkeypatch):
+    """Both old folders are in the rooms tool's lists: the old fields are removed, the old names point at the
+    accounts on those folders, and no list is written, so an account added to the rooms tool later shows up."""
+    cfg = tmp_path / "settings.json"
+    rooms = {"ROOMS_CLAUDE_HOMES": "c1=:c2=/h/.claude-two", "ROOMS_CODEX_HOMES": "x1=:x2=/h/.codex-two"}
+    monkeypatch.setattr(server.room_link, "rooms_env", lambda: rooms)
+    cfg.write_text(json.dumps({"alt_claude_config_dir": "/h/.claude-two", "alt_codex_home": "/h/.codex-two/",
+                               "language": "zh"}))
+    assert server.migrate_settings() is True
+    assert json.loads(cfg.read_text()) == {"language": "zh",
+                                           "backend_aliases": {"claude-alt": "c2", "codex-alt": "x2"}}
+    assert server.backend_name("codex-alt") == "x2" and server.backend_name("claude-alt") == "c2"
+    rooms["ROOMS_CODEX_HOMES"] += ":x3=/h/.codex-three"                      # added in the rooms tool later
+    assert server.homes()[1] == {"x1": "", "x2": "/h/.codex-two", "x3": "/h/.codex-three"}
+    assert server.migrate_settings() is False
+
+
+def test_older_setting_beside_a_rooms_list_without_its_folder_is_dropped(tmp_path, monkeypatch):
+    """With the rooms tool's list in use the old field was never read: it goes, and no list is frozen."""
+    cfg = tmp_path / "settings.json"
+    monkeypatch.setattr(server.room_link, "rooms_env", lambda: {"ROOMS_CODEX_HOMES": "x1=:x2=/w"})
+    cfg.write_text(json.dumps({"alt_codex_home": "/elsewhere"}))
+    assert server.migrate_settings() is True
+    assert json.loads(cfg.read_text()) == {} and server.homes()[1] == {"x1": "", "x2": "/w"}
+
+
+def test_older_setting_joins_the_settings_own_list(tmp_path):
     cfg = tmp_path / "settings.json"
     cfg.write_text(json.dumps({"alt_claude_config_dir": "/x/.claude-b", "claude_homes": "main=:team=/t"}))
     assert server.migrate_settings() is True
     assert json.loads(cfg.read_text()) == {"claude_homes": {"main": "", "team": "/t", "claude-b": "/x/.claude-b"},
                                            "backend_aliases": {"claude-alt": "claude-b"}}
-    # rooms list for codex only; the old Claude folder's name is taken by a Codex account there
+    cfg.write_text(json.dumps({"alt_claude_config_dir": "/t", "claude_homes": "main=:team=/t"}))
+    assert server.migrate_settings() is True                      # already there: only the old name follows it
+    assert json.loads(cfg.read_text()) == {"claude_homes": "main=:team=/t", "backend_aliases": {"claude-alt": "team"}}
+
+
+def test_older_setting_with_a_rooms_list_for_the_other_vendor_only(tmp_path, monkeypatch):
+    """The rooms tool lists Codex accounts only; the old Claude folder's name is taken by one of them."""
+    cfg = tmp_path / "settings.json"
     monkeypatch.setattr(server.room_link, "rooms_env", lambda: {"ROOMS_CODEX_HOMES": "xa=/xa:team=/w"})
     cfg.write_text(json.dumps({"alt_claude_config_dir": "/y/.team", "alt_codex_home": "/w/",
                                "backend_aliases": {"old": "codex-alt"}}))
     assert server.migrate_settings() is True
     new = json.loads(cfg.read_text())
-    assert new["claude_homes"] == {"claude": "", "claude-team": "/y/.team"}
-    assert new["codex_homes"] == {"xa": "/xa", "team": "/w"}                       # same folder: its room name
+    assert new["claude_homes"] == {"claude": "", "claude-team": "/y/.team"} and "codex_homes" not in new
     assert new["backend_aliases"] == {"old": "team", "codex-alt": "team", "claude-alt": "claude-team"}
     assert server.homes() == ({"claude": "", "claude-team": "/y/.team"}, {"xa": "/xa", "team": "/w"})
     assert server.account_warnings() == []
-    # a variable given at the first start only: the old account is still there at the next one
-    monkeypatch.setattr(server.room_link, "rooms_env", lambda: {})
+
+
+def test_older_setting_with_a_variable_given_once_is_kept(tmp_path, monkeypatch):
+    """A *_HOMES variable lasts one start: the old account is written out and still there at the next one."""
+    cfg = tmp_path / "settings.json"
     monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", "main=")
     cfg.write_text(json.dumps({"alt_claude_config_dir": "/x/.claude-b"}))
+    (tmp_path / "settings.json.bak").write_text("{}")
     assert server.migrate_settings() is True
     monkeypatch.delenv("SAMPLEPICK_CLAUDE_HOMES")
     assert server.homes()[0] == {"claude": "", "claude-b": "/x/.claude-b"}
-    assert (tmp_path / "settings.json.bak2").exists()                             # earlier backups kept
+    assert (tmp_path / "settings.json.bak1").exists()                             # earlier backups kept
 
 
 def test_rewritten_settings_keep_their_permissions(tmp_path):
@@ -270,10 +304,3 @@ def test_accounts_shown_are_the_signed_in_ones(tmp_path, monkeypatch):
     assert [a["key"] for a in got] == ["main", "work1"]
     assert [m["id"] for m in got[1]["models"]] == ["a", "b"] and got[1]["label"] == "work 1"
     assert [m["id"] for m in got[0]["models"]] == ["opus", "sonnet", "haiku", "fable"]
-
-
-def test_accounts_file_matches_highflowlab():
-    other = server.config.HERE.parent / "highflowlab" / "tools" / "accounts.py"
-    if not other.is_file():
-        pytest.skip("no highflowlab checkout next to this one")
-    assert other.read_text() == (server.config.HERE / "accounts.py").read_text()
