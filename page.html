@@ -437,6 +437,9 @@ if (zh) {
   });
 }
 var BACKEND = "", MODEL = "", ACCOUNTS = [], ROOM = {}, MEMBER = "", AGENT = null, MSGCOUNT = 0, WAITING = [], POLL = null;
+// messages are counted by position: while a send or chat is out, poll answers are not applied (INFLIGHT), and
+// one that was asked before a send or chat finished is dropped (GEN); their answers carry what came meanwhile
+var INFLIGHT = 0, GEN = 0;
 var ITEMS = {}, FOLDERS = [], SELECTED = [], BUSY = false, CARD_SEQ = 0;
 var BLOCKED = [], NOTES_SAVED = "", NOTES_PENDING = null, NOTES_TIMER = null, NOTES_SAVING = null;
 
@@ -814,18 +817,29 @@ function schedulePoll() {
   clearTimeout(POLL); POLL = null;
   if (wantPoll()) { POLL = setTimeout(pollRoom, 3000); }
 }
+function showMessages(list) {
+  var cover = false;
+  (list || []).forEach(function (m) {
+    if (m.role === "judge") { cover = true; } else if (m.role !== "result") { cover = false; }
+    if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = cover; }
+    addMsg(m);
+  });
+}
+function applySince(r, pending) {
+  // r.since: the conversation's messages from r.from on, as saved; replaces the line shown while sending
+  if (r.since == null) { MSGCOUNT += (r.messages || []).length; return false; }
+  if (pending) { pending.remove(); }
+  showMessages(r.since.slice(Math.max(0, MSGCOUNT - r.from)));
+  MSGCOUNT = Math.max(MSGCOUNT, r.count);
+  return true;
+}
 function pollRoom() {
-  var id = CUR, n = MSGCOUNT;
+  var id = CUR, n = MSGCOUNT, gen = GEN;
   api("/api/talks/poll?id=" + encodeURIComponent(id) + "&n=" + n).then(function (r) {
     if (id !== CUR || r.error) { return; }
-    if (n !== MSGCOUNT) { schedulePoll(); return; }   // a chat or send added messages meanwhile: ask again from there
+    if (INFLIGHT || gen !== GEN || n !== MSGCOUNT) { schedulePoll(); return; }   // a send or chat is (was) out
     if (r.items) { setData(r); }
-    var cover = false;
-    (r.messages || []).forEach(function (m) {
-      if (m.role === "judge") { cover = true; } else if (m.role !== "result") { cover = false; }
-      if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = cover; }
-      addMsg(m);
-    });
+    showMessages(r.messages);
     if ((r.messages || []).length) { scrollEnd(); }
     MSGCOUNT = r.count;
     var was = inRoom();
@@ -904,40 +918,36 @@ function send() {
   var sel = SELECTED.slice();
   var to = MEMBER || (inRoom() ? AGENT.name : "");
   addMsg({role: "user", to: to, text: text + (sel.length ? tr("[ticked: ", "〔勾選：") + sel.join(", ") + tr("]", "〕") : "")});
+  var pending = $("chatlog").lastElementChild, n0 = MSGCOUNT, id = CUR;
   scrollEnd();
+  INFLIGHT++;
+  function done() { INFLIGHT--; GEN++; }
   if (to) {
-    saveNotes().then(function () { return api("/api/room/send", {id: CUR, name: MEMBER, text: text, selected: sel}); }).then(function (r) {
+    saveNotes().then(function () { return api("/api/room/send", {id: id, name: MEMBER, text: text, selected: sel, n: n0}); }).then(function (r) {
+      done();
       if (r.error) { return addMsg({role: "error", text: r.error}); }
-      MSGCOUNT += (r.messages || []).length;
+      if (id === CUR) { applySince(r, pending); }
       if (r.title) { $("where").textContent = r.title; }
       if (MEMBER && WAITING.indexOf(MEMBER) < 0) { WAITING.push(MEMBER); }
       $("busy").textContent = tr("Sent to the room, waiting for ", "已送到房間，等 ") + to + tr("", " 回");
       $("busy").hidden = false;
       schedulePoll();
-    }).catch(function (e) { addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); });
+    }).catch(function (e) { done(); addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); });
     return;
   }
   $("busy").textContent = tr("Asking the judge…", "正在出題挑選…");
   setBusy(true);
-  var n0 = MSGCOUNT;
   saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: MODEL, selected: sel, n: n0}); }).then(function (r) {
+    done();
     if (r.error) { addMsg({role: "error", text: r.error}); }
-    else {
-      // room replies saved while the model was thinking; the ones a poll already showed are skipped
-      (r.earlier || []).slice(Math.max(0, MSGCOUNT - n0)).forEach(addMsg);
-      MSGCOUNT = typeof r.count === "number" ? r.count : MSGCOUNT + (r.messages || []).length;
+    else if (id === CUR) {
       setData(r);
       if (r.title) { $("where").textContent = r.title; }
       refreshTalks();
-      var msgs = (r.messages || []).slice(1), cover = false;
-      msgs.forEach(function (m) {
-        if (m.role === "judge") { cover = true; } else if (m.role !== "result") { cover = false; }
-        if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = cover; }
-        addMsg(m);
-      });
+      if (!applySince(r, pending)) { showMessages((r.messages || []).slice(1)); }
     }
-  }).catch(function (e) { addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); })
-    .then(function () { setBusy(false); scrollEnd(); });
+  }).catch(function (e) { done(); addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); })
+    .then(function () { setBusy(false); scrollEnd(); schedulePoll(); });
 }
 
 // ── folders ──

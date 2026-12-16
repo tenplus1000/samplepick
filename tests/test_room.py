@@ -259,6 +259,15 @@ def test_another_member_gets_the_binding(env):
     assert got["messages"][-1]["from"] == "helper" and got["waiting"] == []
 
 
+def test_room_send_returns_what_came_since_the_page_count(env):
+    c = sp.new_conv()
+    server.room_send(c["id"], "find me a bass", name="helper")
+    env["fake"].say("helper", "bass: 1 and 2")
+    server.poll(c["id"], 1)                    # saved by a poll whose answer the page never applied
+    r = server.room_send(c["id"], "and a kick", name="helper", n=1)
+    assert r["from"] == 1 and r["count"] == 3 and [m["text"] for m in r["since"]] == ["bass: 1 and 2", "and a kick"]
+
+
 def test_two_messages_to_another_member_bring_each_reply_once(env):
     c = sp.new_conv()
     server.room_send(c["id"], "find me a bass", name="helper")
@@ -284,7 +293,8 @@ def test_a_room_reply_during_a_page_chat_is_kept(env, monkeypatch):
         return '{"reply":"ok","actions":[]}'
     monkeypatch.setattr(server, "RUNNER", slow_model)
     r = server.chat("and something else", "c1", n=1)   # the page had shown its one line
-    assert [m["text"] for m in r["earlier"]] == ["bass: 1 and 2"] and r["count"] == 4
+    assert r["from"] == 1 and r["count"] == 4
+    assert [m["text"] for m in r["since"]] == ["bass: 1 and 2", "and something else", "ok"]
     kept = [(m["role"], m["text"]) for m in sp.load_conv(c["id"])["messages"]]
     assert kept == [("user", "find me a bass"), ("assistant", "bass: 1 and 2"),
                     ("user", "and something else"), ("assistant", "ok")]

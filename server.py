@@ -637,7 +637,14 @@ def change_account(cid: str, key: str, model=None) -> dict:
     return c
 
 
-def room_send(cid: str, text: str, name: str = "", selected=()) -> dict:
+def since(messages: list, n) -> dict:
+    """The conversation's messages after the page's first n (it counts by position), and the new total; the page
+    shows these instead of what it guessed, so a room reply saved meanwhile is neither lost nor shown twice."""
+    n = n if isinstance(n, int) and 0 <= n <= len(messages) else None
+    return {"since": messages[n:] if n is not None else None, "from": n, "count": len(messages)}
+
+
+def room_send(cid: str, text: str, name: str = "", selected=(), n=None) -> dict:
     """Send the page's message into the room, to the conversation's own member or to another member."""
     c = sp.load_conv(cid)
     if c is None:
@@ -670,7 +677,7 @@ def room_send(cid: str, text: str, name: str = "", selected=()) -> dict:
     if not c.get("renamed") and sum(m["role"] == "user" for m in c["messages"]) == 1 and sp.title_from(text):
         c["title"] = sp.title_from(text)
     sp.save_conv(c)
-    return {"seq": seq, "messages": [user], "title": c["title"]}
+    return {"seq": seq, "messages": [user], "title": c["title"], **since(c["messages"], n)}
 
 
 def _tr(en: str, tw: str) -> str:
@@ -816,8 +823,7 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
 
 
 def chat(text: str, backend: str, selected=(), model=None, n=None) -> dict:
-    """n: how many of the conversation's messages the page has; room replies saved after those while the model
-    was thinking come back as "earlier" (the page counts messages by position, so it must see every one)."""
+    """n: how many of the conversation's messages the page has (see since())."""
     talk = load_talk()
     if (talk.get("agent") or {}).get("room"):
         raise ValueError("this conversation is in the room: talk to it there")
@@ -851,9 +857,8 @@ def chat(text: str, backend: str, selected=(), model=None, n=None) -> dict:
     except Exception as e:
         add({"role": "error", "text": f"Error: {e}"})
     # appended in one go after the model call, after any room reply that came in meanwhile
-    saved, start = save_talk(talk, new)
-    earlier = saved[n:start] if isinstance(n, int) and 0 <= n <= start else []
-    return {"messages": new, "earlier": earlier, "count": start + len(new), "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "id": talk["id"], "title": talk["title"],
+    saved, _ = save_talk(talk, new)
+    return {"messages": new, **since(saved, n), "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "id": talk["id"], "title": talk["title"],
             **notes_state()}
 
 
@@ -1006,7 +1011,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/room/send":
                 with ROOM_LOCK:
                     self._json(room_send(str(b.get("id") or ""), str(b.get("text") or ""), str(b.get("name") or ""),
-                                         b.get("selected") or []))
+                                         b.get("selected") or [], b.get("n")))
             elif p == "/api/folders/rename":
                 r = sp.rename_folder(str(b.get("old") or ""), str(b.get("new") or ""))
                 r["folders"] = sp.folders()
