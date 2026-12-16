@@ -919,10 +919,13 @@ function send() {
   }
   $("busy").textContent = tr("Asking the judge…", "正在出題挑選…");
   setBusy(true);
-  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: MODEL, selected: sel}); }).then(function (r) {
+  var n0 = MSGCOUNT;
+  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: MODEL, selected: sel, n: n0}); }).then(function (r) {
     if (r.error) { addMsg({role: "error", text: r.error}); }
     else {
-      MSGCOUNT += (r.messages || []).length;
+      // room replies saved while the model was thinking; the ones a poll already showed are skipped
+      (r.earlier || []).slice(Math.max(0, MSGCOUNT - n0)).forEach(addMsg);
+      MSGCOUNT = typeof r.count === "number" ? r.count : MSGCOUNT + (r.messages || []).length;
       setData(r);
       if (r.title) { $("where").textContent = r.title; }
       refreshTalks();

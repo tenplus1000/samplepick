@@ -54,19 +54,21 @@ def load_talk() -> dict:
             "agent": c.get("agent")}
 
 
-def save_talk(d: dict, new: list):
+def save_talk(d: dict, new: list) -> tuple[list, int]:
     """Add the new messages to the conversation as it is now and write backend/model/title back (room replies
     may have come in meanwhile, so the messages are appended, not overwritten); its numbered list is only ever
-    changed by samplepick."""
+    changed by samplepick. Returns (the messages as saved, where the new ones start)."""
     with ROOM_LOCK:
         c = sp.load_conv(d["id"])
         if c is None:
-            return
+            return d["messages"], len(d["messages"]) - len(new)
+        start = len(c["messages"])
         c["messages"].extend(new)
         c["backend"], c["model"] = d["backend"], d.get("model") or ""
         if d.get("title") is not None:
             c["title"] = d["title"]
         sp.save_conv(c)
+        return c["messages"], start
 
 
 def convs_state() -> dict:
@@ -813,7 +815,9 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
     return lines, asked, shows
 
 
-def chat(text: str, backend: str, selected=(), model=None) -> dict:
+def chat(text: str, backend: str, selected=(), model=None, n=None) -> dict:
+    """n: how many of the conversation's messages the page has; room replies saved after those while the model
+    was thinking come back as "earlier" (the page counts messages by position, so it must see every one)."""
     talk = load_talk()
     if (talk.get("agent") or {}).get("room"):
         raise ValueError("this conversation is in the room: talk to it there")
@@ -846,10 +850,10 @@ def chat(text: str, backend: str, selected=(), model=None) -> dict:
         add({"role": "error", "text": str(e)})
     except Exception as e:
         add({"role": "error", "text": f"Error: {e}"})
-    # appended in one go after the model call: the page counts messages by position, and a room reply that came
-    # in meanwhile (already shown by its poll) stays before them
-    save_talk(talk, new)
-    return {"messages": new, "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "id": talk["id"], "title": talk["title"],
+    # appended in one go after the model call, after any room reply that came in meanwhile
+    saved, start = save_talk(talk, new)
+    earlier = saved[n:start] if isinstance(n, int) and 0 <= n <= start else []
+    return {"messages": new, "earlier": earlier, "count": start + len(new), "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "id": talk["id"], "title": talk["title"],
             **notes_state()}
 
 
@@ -967,7 +971,7 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/chat":
                 with LOCK:
                     self._json(chat(str(b.get("text") or ""), b.get("backend") or "", b.get("selected") or [],
-                                    b.get("model")))
+                                    b.get("model"), b.get("n")))
             elif p in ("/api/new", "/api/talks/new"):
                 with LOCK:
                     sp.new_conv()

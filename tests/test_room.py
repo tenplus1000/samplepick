@@ -283,7 +283,8 @@ def test_a_room_reply_during_a_page_chat_is_kept(env, monkeypatch):
         server.poll(c["id"], 0)
         return '{"reply":"ok","actions":[]}'
     monkeypatch.setattr(server, "RUNNER", slow_model)
-    server.chat("and something else", "c1")
+    r = server.chat("and something else", "c1", n=1)   # the page had shown its one line
+    assert [m["text"] for m in r["earlier"]] == ["bass: 1 and 2"] and r["count"] == 4
     kept = [(m["role"], m["text"]) for m in sp.load_conv(c["id"])["messages"]]
     assert kept == [("user", "find me a bass"), ("assistant", "bass: 1 and 2"),
                     ("user", "and something else"), ("assistant", "ok")]
