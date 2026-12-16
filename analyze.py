@@ -27,6 +27,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import config
+
 WORKER = Path(__file__).resolve().parent / "timbre_worker.py"
 CLIP = 12            # seconds sent to Phonon (chords need a few bars)
 TIMBRE_CLIP = 4      # seconds the timbre models hear (their time grows with length)
@@ -38,7 +40,7 @@ WORDS = {"hardness": ("hard", "soft"), "depth": ("deep", "shallow"), "brightness
 
 
 def timbre_python() -> str:
-    return os.environ.get("SAMPLEPICK_TIMBRE_PYTHON", "").strip()
+    return (os.environ.get("SAMPLEPICK_TIMBRE_PYTHON") or config.settings().get("timbre_python", "")).strip()
 
 
 def phonon_url() -> str:

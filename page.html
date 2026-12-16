@@ -299,8 +299,10 @@
     <span class="who">Sample Pick</span>
     <span class="where" id="where"></span>
     <span class="sp"></span>
-    <button id="bClaude" type="button" data-be="claude">claude</button>
-    <button id="bCodex" type="button" data-be="codex">codex</button>
+    <button id="bClaude" type="button" data-be="claude">claude 1</button>
+    <button id="bClaudeAlt" type="button" data-be="claude-alt">claude 2</button>
+    <button id="bCodex" type="button" data-be="codex">codex 1</button>
+    <button id="bCodexAlt" type="button" data-be="codex-alt">codex 2</button>
     <button id="conv-btn" type="button" title="Switch or start a conversation">Chats ▾</button>
     <button id="open-right" class="mobile-open" type="button">Folders / notes</button>
   </div>
@@ -383,6 +385,44 @@ function api(path, body) {
 }
 function mobileLayout() { return window.matchMedia("(max-width: 52rem)").matches; }
 
+var zh = document.documentElement.lang === "zh-Hant";
+function tr(en, tw) { return zh ? tw : en; }
+var SOUND_ZH = {hard: "硬", soft: "柔", deep: "深", shallow: "淺", bright: "亮", dark: "暗", rough: "粗糙",
+                smooth: "滑順", warm: "暖", cold: "冷", sharp: "尖", dull: "鈍", boomy: "轟", thin: "薄"};
+if (zh) {
+  var labels = {
+    "Sample Pick": "挑 Sample",
+    "Switch or start a conversation": "切換或開新對話",
+    "Chats ▾": "對話 ▾",
+    "Folders / notes": "資料夾・筆記",
+    "Asking the judge…": "正在出題挑選…",
+    "What sound do you want? (Enter sends, Shift+Enter for a new line)": "想要什麼聲音？（Enter 送出，Shift+Enter 換行）",
+    "Send": "送出",
+    "Folders and notes": "資料夾與筆記",
+    "Close": "關閉",
+    "Save to a folder": "存到資料夾",
+    "Folder name": "資料夾名稱",
+    "Pick an existing folder ▾": "選現有的資料夾 ▾",
+    "Save to folder": "存進資料夾",
+    "Open folder": "打開資料夾",
+    "Ticked": "已勾選",
+    "Tick numbers in the result cards of the chat and they are listed here.": "在對話的結果卡片裡勾選編號，這裡會列出來。",
+    "Folders": "現有資料夾",
+    "Notes": "筆記",
+    "It changed the notes, click to load them": "它改了筆記，點這裡載入",
+    "It reads these notes before every pick: your preferences, packs you do not want, the tempos you use... (it also writes here itself)": "它每次挑之前都會讀這份筆記：你的偏好、不要的包、常用的速度…（它也會自己寫進來）",
+    "Never pick": "不再挑"
+  };
+  document.querySelectorAll("title, #app-shell *").forEach(function (el) {
+    el.childNodes.forEach(function (node) {
+      if (node.nodeType === 3 && labels[node.nodeValue]) { node.nodeValue = labels[node.nodeValue]; }
+    });
+    ["placeholder", "title", "aria-label"].forEach(function (attr) {
+      var value = el.getAttribute(attr);
+      if (value && labels[value]) { el.setAttribute(attr, labels[value]); }
+    });
+  });
+}
 var BACKEND = "claude", ITEMS = {}, FOLDERS = [], SELECTED = [], BUSY = false, CARD_SEQ = 0;
 var BLOCKED = [], NOTES_SAVED = "", NOTES_PENDING = null, NOTES_TIMER = null, NOTES_SAVING = null;
 
@@ -492,17 +532,18 @@ function factTags(f, item) {
   var box = mk("div", "tags");
   function tag(text, cls) { if (text) { box.appendChild(mk("span", "tag" + (cls ? " " + cls : ""), text)); } }
   if (item && item.shown != null) {
-    tag("shown " + item.shown, "cnt");
-    tag("saved " + (item.saved || 0), item.saved > 0 ? "snd" : "cnt");
+    tag(tr("shown ", "出現 ") + item.shown, "cnt");
+    tag(tr("saved ", "存 ") + (item.saved || 0), item.saved > 0 ? "snd" : "cnt");
   }
-  tag(f.type === "loop" ? "loop" : "one-shot");
-  if (f.key) { tag("key " + f.key.charAt(0).toUpperCase() + f.key.slice(1)); }
+  tag(f.type === "loop" ? "loop" : tr("one-shot", "單發"));
+  if (f.key) { tag(tr("key ", "") + f.key.charAt(0).toUpperCase() + f.key.slice(1) + tr("", " 調")); }
   if (f.bpm) { tag(Math.round(f.bpm) + " BPM"); }
-  if (f.sec && f.type === "loop") { tag(f.sec.toFixed(1) + " s"); }
-  var snd = (f.words || []).slice();
-  if (f.reverb) { snd.push("reverberant"); }
-  if (snd.length) { tag("sounds " + snd.join(", "), "snd"); }
-  if (f.chords) { tag("chords " + f.chords, "chd"); }
+  if (f.sec && f.type === "loop") { tag(f.sec.toFixed(1) + tr(" s", " 秒")); }
+  var snd = (f.words || []).map(function (w) { return zh && SOUND_ZH[w] || w; });
+  if (f.reverb) { snd.push(tr("reverberant", "有殘響")); }
+  if (snd.length) { tag(tr("sounds ", "聽起來 ") + snd.join(tr(", ", "、")), "snd"); }
+  if (f.chords) { tag(tr("chords ", "和弦 ") + f.chords, "chd"); }
+  if (f.near != null) { tag(tr("Audio similarity ", "聲音相似度 ") + f.near.toFixed(3), "snd"); }
   if (f.pack) { tag(f.pack, "pack"); }
   return box;
 }
@@ -524,16 +565,16 @@ function judgeItem(item) {
   var acts = mk("div", "acts-r");
   var play = mk("button", "round mini", "▶");
   play.onclick = function () { playInline("judge:" + item.n, item.n, row); };
-  var loc = mk("button", "mini", "Show");
+  var loc = mk("button", "mini", tr("Show", "位置"));
   loc.onclick = function () {
     api("/api/reveal", {item: item.n}).then(function (r) { if (r.error) { toast(r.error); } });
   };
-  var no = mk("button", "mini", "Never");
-  no.title = "Never pick this one again";
+  var no = mk("button", "mini", tr("Never", "不要"));
+  no.title = tr("Never pick this one again", "以後不要再挑這個");
   no.onclick = function () {
-    api("/api/block", {items: [item.n], why: "by hand"}).then(function (r) {
+    api("/api/block", {items: [item.n], why: tr("by hand", "手動")}).then(function (r) {
       if (r.error) { return toast(r.error); }
-      BLOCKED = r.blocked || BLOCKED; renderBlocked(); toast("Will not pick \"" + item.name + "\" again");
+      BLOCKED = r.blocked || BLOCKED; renderBlocked(); toast(tr("Will not pick \"", "以後不挑「") + item.name + tr("\" again", "」"));
     });
   };
   row.setAttribute("data-path", item.path || ""); row._no = no;
@@ -546,21 +587,23 @@ function judgeItem(item) {
 function judgeCard(ev) {
   var card = mk("div", "card-ev");
   var hd = mk("div", "hd");
-  hd.appendChild(mk("b", "", ev.slot || "Picked samples"));
-  if (ev.asked != null) { hd.appendChild(mk("span", "hint", "asked " + ev.asked)); }
+  hd.appendChild(mk("b", "", ev.slot || tr("Picked samples", "選出來的素材")));
+  if (ev.asked != null) { hd.appendChild(mk("span", "hint", tr("asked ", "問了 ") + ev.asked + tr("", " 個"))); }
   card.appendChild(hd);
   if (ev.question) { card.appendChild(mk("div", "q", ev.question)); }
-  if (ev.like && ev.like.length) { card.appendChild(mk("div", "q", "Reference: " + ev.like.join("; "))); }
+  if (ev.like && ev.like.length) { card.appendChild(mk("div", "q", tr("Reference: ", "參考：") + ev.like.join(tr("; ", "；")))); }
   var rows = (ev.ns || []).map(function (n) { return ITEMS[n]; }).filter(Boolean);
-  if (!rows.length) { card.appendChild(mk("div", "hint", "(these results are no longer in the list)")); }
+  if (!rows.length) { card.appendChild(mk("div", "hint", tr("(these results are no longer in the list)", "（這批結果已經不在清單裡）"))); }
   rows.forEach(function (it) { card.appendChild(judgeItem(it)); });
   return card;
 }
 
 // ── chat ──
-var SAVE_RE = /^\[saved\] (.*)$/, FOUND_RE = /^(\d+)\.\s+\[[^\]]*\]\s/;
+var SAVE_RE = /^(?:\[saved\] |〔存檔〕)(.*)$/, FOUND_RE = /^(\d+)\.\s+\[[^\]]*\]\s/;
+// Stored result prefixes belong to the conversation, independent of the current display language.
+function isResult(text, en, tw) { return text.startsWith(en) || text.startsWith(tw); }
 function legacyJudge(text) {
-  var lines = text.split("\n"), m = lines[0].match(/^\[results\] (.*?): asked\s*(\d+)/);
+  var lines = text.split("\n"), m = lines[0].match(/^\[results\] (.*?): asked\s*(\d+)/) || lines[0].match(/^〔挑選結果〕(.*?)：問了\s*(\d+)/);
   var ns = [];
   lines.slice(1).forEach(function (l) { var x = l.match(FOUND_RE); if (x) { ns.push(Number(x[1])); } });
   var first = ns.length ? ITEMS[ns[0]] : null;
@@ -571,13 +614,13 @@ function addMsg(m, box) {
   var role = m.role, text = m.text || "";
   if ($("chat-empty")) { $("chat-empty").remove(); }
   if (role === "user") {
-    var sel = null, mm = text.match(/\[ticked: ([^\]]*)\]\s*$/);
+    var sel = null, mm = text.match(/\[ticked: ([^\]]*)\]\s*$/) || text.match(/〔勾選：([^〕]*)〕\s*$/);
     if (mm) { text = text.replace(mm[0], "").trim(); sel = mm[1]; }
     var div = mk("div", "ev player");
     div.appendChild(mk("div", "bubble", text));
     if (sel) {
       var cm = mk("div", "chips-mini");
-      sel.split(/,\s*/).forEach(function (n) { cm.appendChild(mk("span", "chip", "#" + n.trim())); });
+      sel.split(/[,，]\s*/).forEach(function (n) { cm.appendChild(mk("span", "chip", "#" + n.trim())); });
       div.appendChild(cm);
     }
     box.appendChild(div);
@@ -590,25 +633,25 @@ function addMsg(m, box) {
     box.appendChild(judgeCard(m));
   } else if (role === "look") {
     var lk = mk("div", "card-ev");
-    lk.appendChild(mk("div", "q", "Looked at \"" + m.folder + "\": " + (m.files || []).length + " files"));
+    lk.appendChild(mk("div", "q", tr("Looked at \"", "看了「") + m.folder + tr("\": ", "」：") + (m.files || []).length + tr(" files", " 個檔案")));
     var lc = mk("div", "chips-mini"); lc.style.justifyContent = "flex-start";
     (m.files || []).forEach(function (f) { lc.appendChild(mk("span", "chip", f)); });
     lk.appendChild(lc); box.appendChild(lk);
   } else if (role === "result") {
-    if (text.indexOf("[folder]") === 0) { return; }  // drawn by the look message
-    if (text.indexOf("[notes]") === 0 || text.indexOf("[blocked]") === 0) { return; }  // drawn by the note / block message
-    if (text.indexOf("[results]") === 0) {
+    if (isResult(text, "[folder]", "〔資料夾〕")) { return; }  // drawn by the look message
+    if (isResult(text, "[notes]", "〔筆記〕") || isResult(text, "[blocked]", "〔不再挑〕")) { return; }  // drawn by the note / block message
+    if (isResult(text, "[results]", "〔挑選結果〕")) {
       if (!m._covered) { box.appendChild(judgeCard(legacyJudge(text))); }  // old talk files have no judge message
     } else {
       var s = text.match(SAVE_RE);
-      if (s) { box.appendChild(mk("div", "sysline", s[1].replace(/^([^:]+): /, "Saved to \"$1\": "))); }
-      else if (text.indexOf("[revealed]") === 0) { box.appendChild(mk("div", "sysline", text.replace("[revealed]", "Opened location:"))); }
+      if (s) { box.appendChild(mk("div", "sysline", s[1].replace(/^([^:：]+)[:：] */, tr('Saved to "$1": ', "已存到「$1」：")))); }
+      else if (isResult(text, "[revealed]", "〔打開位置〕")) { box.appendChild(mk("div", "sysline", text.replace(/^(?:\[revealed\]|〔打開位置〕)/, tr("Opened location:", "已打開位置：")))); }
       else { box.appendChild(mk("div", "errline", text.replace(/^\[|\]/g, ""))); }
     }
   } else if (role === "note") {
-    box.appendChild(mk("div", "sysline", "It updated the notes"));
+    box.appendChild(mk("div", "sysline", tr("It updated the notes", "它更新了筆記")));
   } else if (role === "block") {
-    box.appendChild(mk("div", "sysline", "Will not pick again: " + (m.names || []).join(", ")));
+    box.appendChild(mk("div", "sysline", tr("Will not pick again: ", "以後不挑：") + (m.names || []).join(tr(", ", "、"))));
   } else if (role === "error") {
     box.appendChild(mk("div", "errline", text));
   }
@@ -619,11 +662,11 @@ function renderAll(msgs) {
   var coverNext = false;
   msgs.forEach(function (m) {
     if (m.role === "judge") { coverNext = true; }
-    else if (m.role === "result" && m.text.indexOf("[results]") === 0) { m._covered = coverNext; }
+    else if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = coverNext; }
     else if (m.role !== "result") { coverNext = false; }
   });
   msgs.forEach(function (m) { addMsg(m); });
-  if (!msgs.length) { $("chatlog").appendChild(mk("div", "chat-empty", "No conversation yet. Say what sound you want, for example \"a warm piano loop around 80 bpm\".")); $("chatlog").lastChild.id = "chat-empty"; }
+  if (!msgs.length) { $("chatlog").appendChild(mk("div", "chat-empty", tr("No conversation yet. Say what sound you want, for example \"a warm piano loop around 80 bpm\".", "還沒有對話。說說你想要什麼聲音，例如「溫暖的鋼琴 loop，80 bpm 左右」。"))); $("chatlog").lastChild.id = "chat-empty"; }
   scrollEnd();
 }
 function scrollEnd() { var c = $("chatlog"); c.scrollTop = c.scrollHeight; }
@@ -682,12 +725,12 @@ function saveNotes() {
   clearTimeout(NOTES_TIMER); NOTES_TIMER = null;
   if (!notesDirty()) { return Promise.resolve(); }
   var v = $("notes").value;
-  $("notes-status").textContent = "Saving…";
+  $("notes-status").textContent = tr("Saving…", "儲存中…");
   return api("/api/notes", {text: v}).then(function (r) {
-    if (r.error) { $("notes-status").textContent = "Not saved"; return toast(r.error); }
+    if (r.error) { $("notes-status").textContent = tr("Not saved", "沒存成功"); return toast(r.error); }
     NOTES_SAVED = v;
-    $("notes-status").textContent = notesDirty() ? "" : "Saved";
-  }).catch(function () { $("notes-status").textContent = "Not saved"; });
+    $("notes-status").textContent = notesDirty() ? "" : tr("Saved", "已儲存");
+  }).catch(function () { $("notes-status").textContent = tr("Not saved", "沒存成功"); });
 }
 $("notes").oninput = function () {
   $("notes-status").textContent = "";
@@ -701,7 +744,7 @@ function send() {
   if (!text || BUSY) { return; }
   $("txt").value = "";
   var sel = SELECTED.slice();
-  addMsg({role: "user", text: text + (sel.length ? "[ticked: " + sel.join(", ") + "]" : "")});
+  addMsg({role: "user", text: text + (sel.length ? tr("[ticked: ", "〔勾選：") + sel.join(", ") + tr("]", "〕") : "")});
   scrollEnd(); setBusy(true);
   saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, selected: sel}); }).then(function (r) {
     if (r.error) { addMsg({role: "error", text: r.error}); }
@@ -712,26 +755,26 @@ function send() {
       var msgs = (r.messages || []).slice(1), cover = false;
       msgs.forEach(function (m) {
         if (m.role === "judge") { cover = true; } else if (m.role !== "result") { cover = false; }
-        if (m.role === "result" && m.text.indexOf("[results]") === 0) { m._covered = cover; }
+        if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = cover; }
         addMsg(m);
       });
     }
-  }).catch(function (e) { addMsg({role: "error", text: "Connection failed: " + e.message}); })
+  }).catch(function (e) { addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); })
     .then(function () { setBusy(false); scrollEnd(); });
 }
 
 // ── folders ──
 function renderFolders() {
   var box = $("folders"); box.innerHTML = "";
-  if (!FOLDERS.length) { box.appendChild(mk("div", "hint", "No folders yet.")); return; }
+  if (!FOLDERS.length) { box.appendChild(mk("div", "hint", tr("No folders yet.", "還沒有資料夾。"))); return; }
   FOLDERS.forEach(function (f) {
     var row = mk("div", "fold-row");
-    row.appendChild(mk("span", "nm", f.name)); row.appendChild(mk("span", "ct", f.count + " files"));
-    var op = mk("button", "mini", "Open");
+    row.appendChild(mk("span", "nm", f.name)); row.appendChild(mk("span", "ct", f.count + tr(" files", " 個")));
+    var op = mk("button", "mini", tr("Open", "打開"));
     op.onclick = function (e) { e.stopPropagation(); openFolder(f.name); };
-    var rn = mk("button", "mini", "Rename");
+    var rn = mk("button", "mini", tr("Rename", "改名"));
     rn.onclick = function (e) { e.stopPropagation(); renameFolder(f.name); };
-    var rm = mk("button", "mini", "Delete");
+    var rm = mk("button", "mini", tr("Delete", "刪除"));
     rm.onclick = function (e) { e.stopPropagation(); deleteFolder(f); };
     row.appendChild(op); row.appendChild(rn); row.appendChild(rm);
     row.onclick = function () { $("folder").value = f.name; };
@@ -739,29 +782,29 @@ function renderFolders() {
   });
 }
 function renameFolder(name) {
-  inputBox("Rename folder", name, "Rename").then(function (v) {
+  inputBox(tr("Rename folder", "資料夾改名"), name, tr("Rename", "改名")).then(function (v) {
     if (v == null || v === name) { return; }
     api("/api/folders/rename", {old: name, new: v}).then(function (r) {
       if (r.error) { toast(r.error); return; }
       if (r.folders) { FOLDERS = r.folders; renderFolders(); }
       if ($("folder").value.trim() === name) { $("folder").value = r.folder; }
-      toast("Renamed to \"" + r.folder + "\"");
+      toast(tr("Renamed to \"", "已改名為「") + r.folder + tr("\"", "」"));
     });
   });
 }
 function deleteFolder(f) {
-  confirmBox("Delete folder \"" + f.name + "\" and the " + f.count + " files in it? (These are copies; the originals in your library are not touched.)", "Delete").then(function (ok) {
+  confirmBox(tr("Delete folder \"", "刪除資料夾「") + f.name + tr("\" and the ", "」和裡面 ") + f.count + tr(" files in it? (These are copies; the originals in your library are not touched.)", " 個檔案？（這些是複製出來的檔案，素材庫的原檔不受影響）"), tr("Delete", "刪除")).then(function (ok) {
     if (!ok) { return; }
     api("/api/folders/delete", {folder: f.name}).then(function (r) {
       if (r.error) { toast(r.error); return; }
       if (r.folders) { FOLDERS = r.folders; renderFolders(); }
       if ($("folder").value.trim() === f.name) { $("folder").value = ""; }
-      toast("Moved to .trash: \"" + f.name + "\"");
+      toast(tr("Moved to .trash: \"", "已移到 .trash：「") + f.name + tr("\"", "」"));
     });
   });
 }
 function openFolder(name) {
-  if (!name) { return toast("Enter a folder name first"); }
+  if (!name) { return toast(tr("Enter a folder name first", "請先填資料夾名稱")); }
   api("/api/reveal", {folder: name}).then(function (r) { if (r.error) { toast(r.error); } });
 }
 function sysline(t) { $("chatlog").appendChild(mk("div", "sysline", t)); scrollEnd(); }
@@ -790,23 +833,23 @@ function openPopupMenu(anchorBtn) {
   return {box: box, done: done};
 }
 $("folder-pick").onclick = function () {
-  if (!FOLDERS.length) { return toast("No folders yet"); }
+  if (!FOLDERS.length) { return toast(tr("No folders yet", "還沒有資料夾")); }
   var p = openPopupMenu($("folder-pick"));
   FOLDERS.forEach(function (f) {
-    var it = mk("div", "usel-item" + (f.name === $("folder").value.trim() ? " on" : ""), f.name + " (" + f.count + ")");
+    var it = mk("div", "usel-item" + (f.name === $("folder").value.trim() ? " on" : ""), f.name + tr(" (", "（") + f.count + tr(")", "）"));
     it.onclick = function () { $("folder").value = f.name; p.done(); };
     p.box.appendChild(it);
   });
 };
 $("bSave").onclick = function () {
   var folder = $("folder").value.trim();
-  if (!folder) { return toast("Enter a folder name first"); }
-  if (!SELECTED.length) { return toast("Tick the items to save first"); }
+  if (!folder) { return toast(tr("Enter a folder name first", "請先填資料夾名稱")); }
+  if (!SELECTED.length) { return toast(tr("Tick the items to save first", "請先勾選要存的項目")); }
   api("/api/save", {folder: folder, items: SELECTED}).then(function (r) {
     if (r.error) { errline(r.error); toast(r.error); return; }
     if (r.folders) { FOLDERS = r.folders; renderFolders(); }
-    sysline("Saved to \"" + r.folder + "\": added " + r.added.length + ", skipped " + r.skipped.length);
-    toast("Saved to \"" + r.folder + "\"");
+    sysline(tr("Saved to \"", "已存進「") + r.folder + tr("\": added ", "」：新增 ") + r.added.length + tr(", skipped ", "、略過 ") + r.skipped.length);
+    toast(tr("Saved to \"", "已存進「") + r.folder + tr("\"", "」"));
     SELECTED = []; renderSelected(); closeDrawer();
   });
 };
@@ -839,10 +882,10 @@ function inputBox(title, initial, okLabel) {
   return new Promise(function (resolve) {
     var box = mk("div", "modal");
     box.innerHTML = '<div class="modal-box"><h4></h4><input type="text" autocomplete="off">' +
-      '<div class="acts"><button class="ib-no" type="button">Cancel</button><button class="go ib-yes" type="button"></button></div></div>';
+      '<div class="acts"><button class="ib-no" type="button">' + tr("Cancel", "取消") + '</button><button class="go ib-yes" type="button"></button></div></div>';
     box.querySelector("h4").textContent = title || "";
     var input = box.querySelector("input"); input.value = initial || "";
-    box.querySelector(".ib-yes").textContent = okLabel || "OK";
+    box.querySelector(".ib-yes").textContent = okLabel || tr("OK", "確定");
     function finish(v) { box.remove(); document.removeEventListener("keydown", key, true); resolve(v); }
     function key(e) {
       if (e.key === "Escape") { finish(null); }
@@ -859,9 +902,9 @@ function confirmBox(text, okLabel) {
   return new Promise(function (resolve) {
     var box = mk("div", "modal");
     box.innerHTML = '<div class="modal-box"><div class="confirm-text"></div>' +
-      '<div class="acts"><button class="cb-no" type="button">Cancel</button><button class="go cb-yes" type="button"></button></div></div>';
+      '<div class="acts"><button class="cb-no" type="button">' + tr("Cancel", "取消") + '</button><button class="go cb-yes" type="button"></button></div></div>';
     box.querySelector(".confirm-text").textContent = text;
-    box.querySelector(".cb-yes").textContent = okLabel || "OK";
+    box.querySelector(".cb-yes").textContent = okLabel || tr("OK", "確定");
     function finish(v) { box.remove(); document.removeEventListener("keydown", key, true); resolve(v); }
     function key(e) { if (e.key === "Escape") { finish(false); } else if (e.key === "Enter") { finish(true); } }
     box.querySelector(".cb-no").onclick = function () { finish(false); };
@@ -872,17 +915,17 @@ function confirmBox(text, okLabel) {
   });
 }
 function openConvMenu() {
-  if (BUSY) { return toast("Busy, wait a moment before switching"); }
+  if (BUSY) { return toast(tr("Busy, wait a moment before switching", "正在處理，等一下再切換")); }
   var popup = openPopupMenu($("conv-btn"));
-  if (!TALKS.length) { popup.box.appendChild(mk("div", "usel-item", "(no conversations yet)")); }
+  if (!TALKS.length) { popup.box.appendChild(mk("div", "usel-item", tr("(no conversations yet)", "（還沒有對話）"))); }
   TALKS.forEach(function (t) {
     var cur = t.id === CUR;
     var item = mk("div", "usel-item conv" + (cur ? " on" : ""));
-    item.appendChild(mk("span", "nm", t.title + (cur ? " · current" : "")));
-    var rn = mk("button", "mini", "Rename"), rm = mk("button", "mini", "Delete");
+    item.appendChild(mk("span", "nm", t.title + (cur ? tr(" · current", " · 目前") : "")));
+    var rn = mk("button", "mini", tr("Rename", "改名")), rm = mk("button", "mini", tr("Delete", "刪除"));
     rn.onclick = function (e) {
       e.stopPropagation(); popup.done();
-      inputBox("Rename conversation", t.title, "Rename").then(function (v) {
+      inputBox(tr("Rename conversation", "對話改名"), t.title, tr("Rename", "改名")).then(function (v) {
         if (!v || v === t.title) { return; }
         api("/api/talks/rename", {id: t.id, title: v}).then(function (r) {
           if (r.error) { return toast(r.error); }
@@ -892,12 +935,12 @@ function openConvMenu() {
     };
     rm.onclick = function (e) {
       e.stopPropagation(); popup.done();
-      confirmBox("Delete conversation \"" + t.title + "\"? (Its messages and numbered list go with it; saved folders are not affected.)", "Delete").then(function (ok) {
+      confirmBox(tr("Delete conversation \"", "刪除對話「") + t.title + tr("\"? (Its messages and numbered list go with it; saved folders are not affected.)", "」？（裡面的訊息和編號清單會一起刪掉，存好的資料夾不受影響）"), tr("Delete", "刪除")).then(function (ok) {
         if (!ok) { return; }
         api("/api/talks/delete", {id: t.id}).then(function (r) {
           if (r.error) { return toast(r.error); }
           if (t.id === CUR) { loadConv(r); } else { showConv(Object.assign({}, r, {title: $("where").textContent})); }
-          toast("Deleted \"" + t.title + "\"");
+          toast(tr("Deleted \"", "已刪除「") + t.title + tr("\"", "」"));
         });
       });
     };
@@ -909,7 +952,7 @@ function openConvMenu() {
     };
     popup.box.appendChild(item);
   });
-  var add = mk("div", "usel-item", "+ New conversation");
+  var add = mk("div", "usel-item", tr("+ New conversation", "＋ 開新對話"));
   add.style.color = "var(--green)"; add.style.fontWeight = "700";
   add.onclick = function () {
     popup.done();

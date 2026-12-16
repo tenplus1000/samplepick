@@ -35,6 +35,8 @@ def line(s: dict, heard: str = "") -> str:
         bits.append(f"key: {s['key']}")
     if s.get("bpm"):
         bits.append(f"{s['bpm']} bpm")
+    if s.get("near") is not None:
+        bits.append(f"audio similarity to the reference: {s['near']:.2f}")
     if heard:
         bits.append(heard)
     return f"{re.sub(r'[_-]+', ' ', name)} — " + "; ".join(bits) + f"; {s['type']}"
@@ -43,6 +45,8 @@ def line(s: dict, heard: str = "") -> str:
 def candidates(data: Path, scope: dict) -> list[dict]:
     """Samples in the index, narrowed by the scope."""
     out = []
+    near = scope.get("near") or {}
+    skip_packs = {str(p).lower() for p in scope.get("skip_packs") or [] if p}
     lo = hi = None
     if scope.get("bpm"):
         a, _, b = str(scope["bpm"]).partition("-")
@@ -59,9 +63,16 @@ def candidates(data: Path, scope: dict) -> list[dict]:
             continue
         if scope.get("type") and s["type"] != scope["type"]:
             continue
-        hay = " ".join([s["path"], " ".join(s["tags"]), s.get("pack") or ""]).lower()
-        if not all(w in hay for w in words):
+        if (s.get("pack") or "").lower() in skip_packs:
             continue
+        if s["path"] in near:
+            s = {**s, "near": float(near[s["path"]])}
+        else:
+            if near and not words:
+                continue
+            hay = " ".join([s["path"], " ".join(s["tags"]), s.get("pack") or ""]).lower()
+            if not all(w in hay for w in words):
+                continue
         if scope.get("key") and (s.get("key") or "") != str(scope["key"]).lower():
             continue
         if lo is not None and not (s.get("bpm") and lo <= s["bpm"] <= hi):
@@ -120,7 +131,7 @@ def ask(data: Path, question: str, scope: dict, options: dict | None = None) -> 
         return {"name": re.sub(r"\.(wav|aif+|flac|mp3|ogg)$", "", s["path"].split("/")[-1], flags=re.I),
                 "type": s["type"], "key": s.get("key"), "bpm": s.get("bpm") or f.get("bpm"), "pack": s.get("pack") or "",
                 "sec": s.get("sec"), "words": f.get("words") or [], "reverb": f.get("reverb", False),
-                "chords": f.get("chords") or ""}
+                "chords": f.get("chords") or "", **({"near": s["near"]} if s.get("near") is not None else {})}
     if options:
         top = []
         for opt in options:

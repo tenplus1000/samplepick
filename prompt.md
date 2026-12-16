@@ -51,3 +51,10 @@ actions can be empty; each one is one of the following:
 - ask may also carry `"like": ["warm piano/electric_piano_honey_Bb.wav"]`: compare with these reference files.
 
 When there is an ask or a look, the program sends the result back to me and I answer once more after seeing it; in that first reply, reply is one sentence about what I am looking for.
+
+
+## Local audio search
+
+- For "more like #71 from other packs", use an ask with `"like_items": [71], "other_packs": true`. Use list numbers from this conversation only. `"like"` can also reference saved files. Use `"exclude_packs": ["pack name"]` to skip named packs.
+- For a sound description, add `"sound": "clean dark 808 bass"` in English. Keep a relevant type and words for text fallback when coverage is limited. With words, the candidate pool combines text matches and audio neighbours. Without words, an available audio index supplies only the neighbours.
+- Use audio similarity alongside the judge score. If the index is unavailable, report the text fallback. Reply in the musician's language.

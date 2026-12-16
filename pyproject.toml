@@ -15,14 +15,16 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "numpy"]
+audio = ["numpy"]
 
 [project.scripts]
 samplepick = "samplepick:main"
 samplepick-server = "server:main"
+samplepick-clap = "clap_index:main"
 
 [tool.setuptools]
-py-modules = ["samplepick", "server", "sample_judge", "judge", "library", "analyze", "timbre_worker", "config"]
+py-modules = ["samplepick", "server", "sample_judge", "judge", "library", "analyze", "timbre_worker", "config", "clap_index"]
 
 [tool.setuptools.data-files]
 "share/samplepick" = ["page.html", "prompt.md"]

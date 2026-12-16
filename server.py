@@ -42,7 +42,7 @@ def data_dir() -> Path:
 def load_talk() -> dict:
     c = sp.current_conv()
     return {"id": c["id"], "title": c["title"], "renamed": c.get("renamed", False),
-            "messages": c["messages"], "backend": c["backend"]}
+            "messages": c["messages"], "backend": backend_name(c["backend"])}
 
 
 def save_talk(d: dict):
@@ -95,18 +95,36 @@ def transcript(messages: list[dict]) -> str:
 AGENT_CWD = Path(tempfile.gettempdir()) / "samplepick-agent"
 
 
-def claude_env() -> dict:
+def alt_login(name: str) -> Path:
+    key = "SAMPLEPICK_ALT_" + name.upper()
+    folder = os.environ.get(key) or config.settings().get("alt_" + name)
+    if not folder:
+        raise ChatError(f"Set {key} to use the second login")
+    return Path(folder).expanduser()
+
+
+def backend_name(name: str) -> str:
+    if name in RUNNERS:
+        return name
+    # Saved conversations and already-open tabs may use an older backend name.
+    alias = config.settings().get("backend_aliases", {}).get(name)
+    return alias if alias in RUNNERS else "claude"
+
+
+def claude_env(account: int = 1) -> dict:
     """SAMPLEPICK_CLAUDE_CONFIG_DIR names the login (config folder) to use; unset means claude's own default."""
     # also drop a parent Claude Code session's variables (CLAUDECODE, CLAUDE_CODE_*): with them the child
     # rides on that session's login instead of the one chosen here
     env = {k: v for k, v in os.environ.items()
            if k != "CLAUDE_CONFIG_DIR" and k != "CLAUDECODE" and not k.startswith("CLAUDE_CODE_") and k != "CLAUDE_PID"}
-    if os.environ.get("SAMPLEPICK_CLAUDE_CONFIG_DIR"):
+    if account == 2:
+        env["CLAUDE_CONFIG_DIR"] = str(alt_login("claude_config_dir"))
+    elif os.environ.get("SAMPLEPICK_CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = os.environ["SAMPLEPICK_CLAUDE_CONFIG_DIR"]
     return env
 
 
-def run_claude(prompt: str) -> str:
+def run_claude(prompt: str, account: int = 1) -> str:
     cwd = AGENT_CWD
     cwd.mkdir(exist_ok=True)
     if not shutil.which("claude"):
@@ -116,7 +134,7 @@ def run_claude(prompt: str) -> str:
                         "--setting-sources", "project", "--settings", '{"disableAllHooks": true}',
                         "--tools", ""],
                        input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=cwd,
-                       env=claude_env())
+                       env=claude_env(account))
     try:
         body = json.loads(r.stdout)
     except ValueError:
@@ -127,7 +145,8 @@ def run_claude(prompt: str) -> str:
 
 
 def _codex_command() -> str:
-    for name in ("codex", "codex.exe"):
+    configured = config.settings().get("codex_command")
+    for name in ([configured] if configured else ["codex", "codex.exe"]):
         f = shutil.which(name)
         if f:
             return f
@@ -137,7 +156,9 @@ def _codex_command() -> str:
 # bwrap shows only the system, node and the login files of CODEX_HOME, so the user's AGENTS.md, hooks,
 # history and config stay out; every tool is off. Without bwrap the backend refuses to run rather than
 # run unjailed. SAMPLEPICK_CODEX_HOME names the login folder; unset means codex's own default (~/.codex).
-def codex_home() -> Path:
+def codex_home(account: int = 1) -> Path:
+    if account == 2:
+        return alt_login("codex_home")
     return Path(os.environ.get("SAMPLEPICK_CODEX_HOME") or Path.home() / ".codex").expanduser()
 
 
@@ -192,10 +213,10 @@ def codex_command(codex: str, home: Path | None = None) -> list[str]:
     return cmd
 
 
-def run_codex(prompt: str) -> str:
+def run_codex(prompt: str, account: int = 1) -> str:
     text = ("[SYSTEM]\n" + PROMPT.read_text() +
             "\n\nDo not inspect local files, run commands, or describe your process. Reply with only the JSON object.\n\n" + prompt)
-    r = subprocess.run(codex_command(_codex_command()),
+    r = subprocess.run(codex_command(_codex_command(), codex_home(account)),
                        input=text, capture_output=True, text=True, timeout=TIMEOUT)
     events = []
     for ln in (r.stdout or "").splitlines():
@@ -210,7 +231,9 @@ def run_codex(prompt: str) -> str:
     raise ChatError("codex: " + ((r.stderr or "").strip()[-300:] or "no text came back"))
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex}
+RUNNERS = {"claude": run_claude, "codex": run_codex,
+           "claude-alt": lambda prompt: run_claude(prompt, 2),
+           "codex-alt": lambda prompt: run_codex(prompt, 2)}
 RUNNER = None  # tests: a function (backend, prompt) -> reply text
 
 
@@ -274,10 +297,24 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
                 words = a.get("words") or None
                 if isinstance(words, str):
                     words = words.split()
+                like_items = a.get("like_items") or None
+                if isinstance(like_items, (int, str)):
+                    like_items = [like_items]
+                if like_items:
+                    like_items = [int(x) for x in like_items]
+                exclude_packs = a.get("exclude_packs") or None
+                if isinstance(exclude_packs, str):
+                    exclude_packs = [exclude_packs]
                 got = sp.ask(str(a.get("question") or ""), a.get("type") or None, words,
                              a.get("key") or None, a.get("bpm") or None, a.get("options") or None,
-                             a.get("slot") or "", like=like)
+                             a.get("slot") or "", like=like, like_items=like_items,
+                             sound=str(a.get("sound") or "").strip() or None,
+                             other_packs=bool(a.get("other_packs")), exclude_packs=exclude_packs)
                 head = f"[results] {a.get('slot') or ''}: asked {got['asked']}"
+                if got.get("audio_note"):
+                    head += " (" + got["audio_note"] + ")"
+                if got.get("skip_packs"):
+                    head += " (excluded packs: " + ", ".join(got["skip_packs"]) + ")"
                 if got.get("too_many") or got.get("note"):
                     head += ", " + str(got.get("note") or "scope too large, narrow it")
                 if got.get("blocked_skipped"):
@@ -288,7 +325,8 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
                               **({"like": got["like"]} if got.get("like") else {})})
                 for i in got["items"]:
                     lines.append(f"{i['n']}. [{i['slot']}] {i['score']} {i['name']} — {i['about'][:160]}"
-                                 f" (shown {i['shown']} times, saved {i['saved']} times)")
+                                 + (f" (audio similarity {i['facts']['near']:.2f})" if (i.get("facts") or {}).get("near") is not None else "")
+                                 + f" (shown {i['shown']} times, saved {i['saved']} times)")
             elif do == "look":
                 asked = True
                 got = sp.look(str(a.get("folder") or ""))
@@ -327,7 +365,7 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
 
 def chat(text: str, backend: str, selected=()) -> dict:
     talk = load_talk()
-    talk["backend"] = backend if backend in RUNNERS else "claude"
+    talk["backend"] = backend_name(backend)
     backend = talk["backend"]
     new = []
 
@@ -394,6 +432,8 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
             b = config.asset("page.html").read_bytes()
+            if config.settings().get("language") == "zh-Hant":
+                b = b.replace(b'<html lang="en">', b'<html lang="zh-Hant">', 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(b)))

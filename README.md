@@ -19,13 +19,31 @@ python3 -m pip install .          # optional: gives you the `samplepick` and `sa
 ```
 
 You can also run it straight from the folder: `python3 samplepick.py ...` and `python3 server.py`.
-Tests: `python3 -m pip install pytest && python3 -m pytest -q` (the judge and chat models are faked;
+Tests: `python3 -m pip install pytest numpy && python3 -m pytest -q` (the judge and chat models are faked;
 no network, no cost).
 
 Set a judge key (an OpenRouter account with a little credit):
 
 ```
 export SAMPLEPICK_JUDGE_KEY=sk-or-...      # or OPENROUTER_API_KEY
+```
+
+For a launcher that starts without shell variables, point `SAMPLEPICK_ENV_FILE` at a private file
+containing `OPENROUTER_API_KEY=...` or `SAMPLEPICK_JUDGE_KEY=...`. The application reads only these keys
+and gives environment variables precedence. OpenRouter requests require providers with zero data
+retention and data collection disabled. Local logs in the data folder still record the judge calls.
+
+You can also set paths in `~/.config/samplepick/settings.json` (or `SAMPLEPICK_CONFIG`).
+All fields are optional. Omit `language` for English. Set `codex_command` or `timbre_python` to an
+absolute path if the launcher's PATH lacks the Codex command or the timbre interpreter is separate.
+
+```json
+{
+  "env_file": "~/.config/samplepick/keys.env",
+  "root": "~/Music/Sample Picks",
+  "libraries": ["~/Samples"],
+  "language": "zh-Hant"
+}
 ```
 
 ## Point it at your library and index it
@@ -90,6 +108,32 @@ answers with a JSON object and this program carries out the actions. `prompt.md`
 
 The chat is optional; the CLI does everything except the conversation.
 
+The page offers two logins per backend. Choose the active one in the top bar. Set the second
+login folders in `alt_claude_config_dir` and `alt_codex_home` in settings, or use
+`SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` and `SAMPLEPICK_ALT_CODEX_HOME`. Use a folder you have signed in to.
+
+## Optional local audio search
+
+Install NumPy in the app environment (`pip install '.[audio]'`). To build the index or embed a text
+description or new reference file, set `SAMPLEPICK_CLAP_PYTHON` to a Python with Tactus and its
+models extra (default `~/tactus/.venv/bin/python`). The pinned CLAP Music weights
+(`openmirlab/larger_clap_music`, revision in `clap_index.py`) must be cached locally.
+CLAP processes audio locally. The judge receives text and similarity scores.
+
+```sh
+python3 clap_index.py status
+python3 clap_index.py build --history --limit 500
+python3 clap_index.py build --words 808 --type oneshot --limit 2000
+python3 clap_index.py near 71 --other-packs
+python3 samplepick.py ask "Does #{n} sound like the reference?" --like-item 71 --other-packs --type oneshot
+python3 samplepick.py ask "Is #{n} a dark bass?" --sound "clean dark 808" --words 808 --exclude-pack "Pack A"
+```
+
+The installed command is `samplepick-clap`. Each build adds parts under `data/clap`, skipping
+unchanged files, including failures recorded in `failed.jsonl`. Use a list number from the active
+conversation or a saved file via `--like`. Up to 150 neighbours (15 per pack) join any word matches.
+Type, key, tempo and pack filters still apply. With no usable audio index the app falls back to text.
+
 ## Optional: listening analysis
 
 Without it, ranking uses names only. With it, the shortlist is described to the judge ("sounds warm, soft;
@@ -120,7 +164,7 @@ python3 samplepick.py analyze --type loop --words piano --limit 200   # fill dat
 | `SAMPLEPICK_ROOT` | where save folders go | `~/Music/Sample Picks` |
 | `SAMPLEPICK_JUDGE_KEY` / `OPENROUTER_API_KEY` | judge key (first one set wins) | none |
 | `SAMPLEPICK_JUDGE_URL` | judge endpoint (a non-OpenRouter URL gets no Authorization header) | `https://openrouter.ai/api/alpha/decisions` |
-| `SAMPLEPICK_JUDGE_MODEL` | judge model id | `typesafe/jev-1.13` |
+| `SAMPLEPICK_JUDGE_MODEL` | judge model id | `typesafe/jev-1.14` |
 | `SAMPLEPICK_JUDGE_TIMEOUT` | seconds per judge call | `30` |
 | `SAMPLEPICK_TIMBRE_PYTHON` | python with `timbral_models` | off |
 | `SAMPLEPICK_PHONON_URL` | Phonon service base URL | off |

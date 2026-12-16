@@ -106,8 +106,8 @@ def test_claude_errors_are_chat_errors(tmp_path, monkeypatch):
         server.run_claude("x")
 
 
-def test_only_two_backends_and_unknown_falls_back(tmp_path, monkeypatch):
-    assert set(server.RUNNERS) == {"claude", "codex"}
+def test_two_accounts_each_and_unknown_falls_back(tmp_path, monkeypatch):
+    assert set(server.RUNNERS) == {"claude", "codex", "claude-alt", "codex-alt"}
     monkeypatch.setattr(sp, "DATA", tmp_path / "data")
     monkeypatch.setattr(sp, "ROOT", tmp_path / "picks")
     monkeypatch.setattr(server, "RUNNER", lambda b, p: '{"reply":"ok","actions":[]}')
@@ -143,3 +143,27 @@ def test_ask_without_index_says_so(tmp_path, monkeypatch, capsys):
 def test_prompt_and_page_are_found():
     assert server.PROMPT.is_file() and "reply" in server.PROMPT.read_text()
     assert "Sample Pick" in server.config.asset("page.html").read_text()
+
+
+def test_logins_kept_separate(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_CONFIG_DIR", "/a")
+    monkeypatch.setenv("SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR", "/b")
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOME", "/c")
+    monkeypatch.setenv("SAMPLEPICK_ALT_CODEX_HOME", "/d")
+    assert server.claude_env()["CLAUDE_CONFIG_DIR"] == "/a"
+    assert server.claude_env(2)["CLAUDE_CONFIG_DIR"] == "/b"
+    assert str(server.codex_home()) == "/c"
+    assert str(server.codex_home(2)) == "/d"
+    monkeypatch.setattr(server, "run_claude", lambda p, a: ("claude", a))
+    monkeypatch.setattr(server, "run_codex", lambda p, a: ("codex", a))
+    assert server.RUNNERS["claude-alt"]("test") == ("claude", 2)
+    assert server.RUNNERS["codex-alt"]("test") == ("codex", 2)
+
+
+def test_legacy_login_from_settings(tmp_path):
+    (tmp_path / "settings.json").write_text(json.dumps({
+        "alt_codex_home": "/second", "backend_aliases": {"old": "codex-alt"}}))
+    assert server.backend_name("old") == "codex-alt"
+    assert str(server.codex_home(2)) == "/second"
+    with pytest.raises(server.ChatError, match="SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR"):
+        server.claude_env(2)

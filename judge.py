@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 import config
 
@@ -56,15 +57,19 @@ def _post(url: str, *, json: dict, headers: dict, timeout: float) -> _Response: 
         return _Response(e.code, e.read().decode("utf-8", "replace"))
 
 
+def _openrouter(url: str) -> bool:
+    parsed = urlsplit(url)
+    return parsed.scheme == "https" and parsed.hostname == "openrouter.ai"
+
+
 def endpoint() -> tuple[str, str, dict]:
     """Where this call goes, which model it names, and its headers. Only an OpenRouter endpoint gets
     an Authorization header; a self-hosted one (SAMPLEPICK_JUDGE_URL elsewhere) usually takes no key."""
     url = os.environ.get("SAMPLEPICK_JUDGE_URL", "").strip() or URL
     model = os.environ.get("SAMPLEPICK_JUDGE_MODEL", "").strip() or MODEL
     headers = {}
-    if "openrouter.ai" in url:
-        key = (os.environ.get("SAMPLEPICK_JUDGE_KEY", "").strip()
-               or os.environ.get("OPENROUTER_API_KEY", "").strip())
+    if _openrouter(url):
+        key = config.judge_key()
         headers["Authorization"] = f"Bearer {key}"
     return url, model, headers
 
@@ -72,7 +77,7 @@ def endpoint() -> tuple[str, str, dict]:
 def check_ready() -> None:
     """Raise before any work is done when the judge cannot be called at all (OpenRouter and no key)."""
     url, _, headers = endpoint()
-    if "openrouter.ai" in url and headers.get("Authorization", "") in ("", "Bearer "):
+    if _openrouter(url) and headers.get("Authorization", "") in ("", "Bearer "):
         raise JudgeError(0, "no judge key: set SAMPLEPICK_JUDGE_KEY (or OPENROUTER_API_KEY)")
 
 
@@ -93,7 +98,7 @@ def ask(state_text: str, questions: dict, *, data=None, caller: str = "samplepic
 
     try:
         payload = {"model": model, "state": state_text, "questions": questions}
-        if "openrouter.ai" in url:
+        if _openrouter(url):
             payload["provider"] = NO_RETENTION   # 只走不收資料、零保留的供應商
         response = _post(url, json=payload,
                          headers=headers, timeout=_timeout())

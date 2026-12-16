@@ -37,7 +37,7 @@ def sent(monkeypatch):
 
 def test_request_shape_headers_and_log(tmp_path, monkeypatch, sent):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
-    sent.resp.append(Resp(body={"answers": {"s1": {"noul": 0.8}}, "model": "typesafe/jev-1.13-20260917",
+    sent.resp.append(Resp(body={"answers": {"s1": {"noul": 0.8}}, "model": "typesafe/jev-1.14-20261014",
                                 "id": "gen-1", "usage": {"cost": 0.0002}, "provider": "TypeSafe"}))
     qs = {"s1": {"type": "noul", "instructions": "Is #1 warm?"}}
     r = judge.ask("Samples:\n#1: bell", qs, data=tmp_path)
@@ -49,7 +49,7 @@ def test_request_shape_headers_and_log(tmp_path, monkeypatch, sent):
     assert kw["timeout"] == 30.0
     assert r["answers"] == {"s1": {"noul": 0.8}} and r["usage"] == {"cost": 0.0002}
     row, = log_rows(tmp_path)
-    assert row["model"] == "typesafe/jev-1.13-20260917" and row["id"] == "gen-1" and row["usage"] == {"cost": 0.0002}
+    assert row["model"] == "typesafe/jev-1.14-20261014" and row["id"] == "gen-1" and row["usage"] == {"cost": 0.0002}
     assert row["state"] == "Samples:\n#1: bell" and row["questions"] == qs and row["answers"] == {"s1": {"noul": 0.8}}
     assert row["url"] == url and row["elapsed"] >= 0 and row["ts"] > 0
     assert "or-key" not in json.dumps(row)  # the key never reaches the log
@@ -128,3 +128,24 @@ def test_every_call_appends_one_line(tmp_path, monkeypatch, sent):
         judge.ask("b", {}, data=tmp_path)
     judge.ask("c", {}, data=tmp_path)
     assert [r["state"] for r in log_rows(tmp_path)] == ["a", "b", "c"]
+
+
+def test_launcher_key_from_file(tmp_path, monkeypatch):
+    import config
+    f = tmp_path / "keys.env"
+    f.write_text('OTHER=x\nexport OPENROUTER_API_KEY="general"\nSAMPLEPICK_JUDGE_KEY=specific\n')
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"env_file": str(f), "root": str(tmp_path), "libraries": [str(tmp_path)]}))
+    assert config.libraries() == [tmp_path] and config.root_dir() == tmp_path
+    assert judge.endpoint()[2] == {"Authorization": "Bearer specific"}
+    monkeypatch.setenv("OPENROUTER_API_KEY", "env")
+    assert judge.endpoint()[2] == {"Authorization": "Bearer env"}
+    monkeypatch.setenv("SAMPLEPICK_JUDGE_URL", "https://example.org/openrouter.ai")
+    assert judge.endpoint()[2] == {}
+
+
+def test_explicit_env_file(tmp_path, monkeypatch):
+    f = tmp_path / "keys.env"
+    f.write_text("OPENROUTER_API_KEY='file-key'\n")
+    monkeypatch.setenv("SAMPLEPICK_ENV_FILE", str(f))
+    assert judge.endpoint()[2] == {"Authorization": "Bearer file-key"}

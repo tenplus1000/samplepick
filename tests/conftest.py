@@ -15,9 +15,11 @@ def make_wav(path, seconds=1.0, rate=8000):
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, tmp_path):
     """No test may see a real key, library or data dir from the machine it runs on."""
-    for k in ("SAMPLEPICK_JUDGE_KEY", "OPENROUTER_API_KEY", "SAMPLEPICK_JUDGE_URL", "SAMPLEPICK_JUDGE_MODEL",
+    monkeypatch.setenv("SAMPLEPICK_CONFIG", str(tmp_path / "settings.json"))
+    for k in ("SAMPLEPICK_ENV_FILE", "SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR", "SAMPLEPICK_ALT_CODEX_HOME",
+              "SAMPLEPICK_JUDGE_KEY", "OPENROUTER_API_KEY", "SAMPLEPICK_JUDGE_URL", "SAMPLEPICK_JUDGE_MODEL",
               "SAMPLEPICK_JUDGE_TIMEOUT", "SAMPLEPICK_LIBRARY", "SAMPLEPICK_DATA", "SAMPLEPICK_ROOT",
               "SAMPLEPICK_TIMBRE_PYTHON", "SAMPLEPICK_PHONON_URL", "SAMPLEPICK_CLAUDE_CONFIG_DIR",
               "SAMPLEPICK_CODEX_HOME"):

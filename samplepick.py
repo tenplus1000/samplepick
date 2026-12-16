@@ -513,13 +513,94 @@ def _resolve_like(like) -> list[dict]:
     return refs
 
 
+def _resolve_like_items(nums) -> list[dict]:
+    """List numbers of the current conversation as references, in the same shape as describe_file."""
+    refs = []
+    for x in nums or []:
+        it = get_item(x)
+        if not it:
+            raise ValueError(f"No item {x} in this conversation")
+        row = _index()["by_path"].get(it["path"])
+        if row:
+            import sample_judge
+            line = sample_judge.line(row)
+        else:
+            line = it.get("about") or it.get("name") or ""
+        refs.append({"file": Path(it["file"]).name, "folder": None, "item": it["n"], "exists": Path(it["file"]).is_file(),
+                     "found": row is not None, "path": it["path"], "line": line, "src": it["file"]})
+    return refs
+
+
+NEAR_K = 150  # how many audio neighbours join the candidates
+NEAR_PER_PACK = 15  # at most this many of them from one pack
+
+
+def clap():
+    import clap_index
+    return clap_index
+
+
+def audio_near(refs, sound, type_=None, skip_packs=()) -> tuple[dict, str]:
+    """({path: similarity}, note) from the local CLAP index: the samples that sound closest to the
+    references (and/or to the text `sound`). Empty with a note when the index can't help; the text search
+    then works as it always did."""
+    if not refs and not sound:
+        return {}, ""
+    try:
+        import numpy as np
+        ci = clap()
+        if not ci.size():
+            return {}, "Empty audio index, using text only"
+        vecs, embed_files = [], []
+        for d in refs:
+            v = ci.vector(d["path"]) if d.get("path") else None
+            if v is not None:
+                vecs.append(v)
+            else:
+                f = d.get("src") or (str(ROOT / d["folder"] / d["file"]) if d.get("folder") else None)
+                if f and Path(f).is_file():
+                    embed_files.append(f)
+        texts = [sound] if sound else []
+        if embed_files or texts:
+            got = ci.embed_query(texts, embed_files)
+            vecs += [np.asarray(v, "float32") for v in got.get("files", {}).values()]
+            vecs += [np.asarray(v, "float32") for v in got.get("text") or []]
+        if not vecs:
+            return {}, "Reference audio unavailable, using text only"
+        rows = _index()["by_path"]
+        skip = {str(p).lower() for p in skip_packs if p}
+
+        def keep(p):
+            r = rows.get(p)
+            if not r:
+                return False
+            if type_ and r.get("type") != type_:
+                return False
+            return (r.get("pack") or "").lower() not in skip
+        q = np.stack([v / (float(np.linalg.norm(v)) or 1) for v in vecs])
+        got = ci.near(q, NEAR_K, keep, exclude=[d["path"] for d in refs if d.get("path")],
+                      group=lambda p: (rows.get(p) or {}).get("pack") or "", per_group=NEAR_PER_PACK)
+        return dict(got), f"Audio index: {len(got)} neighbours from {ci.size()} samples"
+    except Exception as e:  # the audio index is an addition: without it the text search stands
+        return {}, f"Audio index unavailable ({type(e).__name__}), using text only"
+
+
 def ask(question: str, type=None, words=None, key=None, bpm=None, options=None, slot="",
-        new=False, like=None) -> dict:
-    refs = _resolve_like(like)
+        new=False, like=None, like_items=None, sound=None, other_packs=False, exclude_packs=None) -> dict:
+    refs = _resolve_like(like) + _resolve_like_items(like_items)
     load_stats()  # history is counted before this showing is added to it
     if refs:
         question = question + " Reference sample(s): " + "; ".join(f'"{d["line"]}"' for d in refs)
     scope = {k: v for k, v in (("type", type), ("words", words), ("key", key), ("bpm", bpm)) if v}
+    skip_packs = list(exclude_packs or [])
+    if other_packs:
+        skip_packs += [(_index()["by_path"].get(d["path"]) or {}).get("pack") for d in refs if d.get("path")]
+    skip_packs = [p for p in dict.fromkeys(skip_packs) if p]
+    if skip_packs:
+        scope["skip_packs"] = skip_packs
+    near, audio_note = audio_near(refs, sound, type, skip_packs)
+    if near:
+        scope["near"] = near
     got = judge_ask(question, scope, options or None)
     if new:
         new_list()
@@ -550,6 +631,12 @@ def ask(question: str, type=None, words=None, key=None, bpm=None, options=None, 
     res = {"asked": got.get("asked", 0), "cost": got.get("cost", 0), "items": with_counts(out)}
     if refs:
         res["like"] = [d["line"] for d in refs]
+    if near:
+        res["near"] = len(near)
+    if skip_packs:
+        res["skip_packs"] = skip_packs
+    if audio_note:
+        res["audio_note"] = audio_note
     if skipped:
         res["blocked_skipped"] = skipped
     for k in ("too_many", "note"):
@@ -748,6 +835,10 @@ def main(argv=None):
     a.add_argument("--slot", default="")
     a.add_argument("--new", action="store_true")
     a.add_argument("--like", action="append", help='reference file "folder/filename" (repeatable)')
+    a.add_argument("--like-item", action="append", type=int, help="reference: a number in the current list (repeatable)")
+    a.add_argument("--sound", help="English description to search the audio index with (CLAP text)")
+    a.add_argument("--other-packs", action="store_true", help="leave out the references' packs")
+    a.add_argument("--exclude-pack", action="append", help="leave out this pack (repeatable)")
     ix = sub.add_parser("index")
     ix.add_argument("--library", action="append", help="a sample folder (repeatable; default: SAMPLEPICK_LIBRARY)")
     an = sub.add_parser("analyze")
@@ -788,7 +879,8 @@ def main(argv=None):
     try:
         if args.cmd == "ask":
             _out(ask(args.question, args.type, args.words, args.key, args.bpm,
-                     json.loads(args.options) if args.options else None, args.slot, args.new, args.like))
+                     json.loads(args.options) if args.options else None, args.slot, args.new, args.like,
+                     args.like_item, args.sound, args.other_packs, args.exclude_pack))
         elif args.cmd == "index":
             _out(index_library(args.library))
         elif args.cmd == "analyze":
