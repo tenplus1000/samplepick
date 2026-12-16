@@ -149,41 +149,51 @@ def _homes_sources(vendor: str, data: dict | None = None) -> tuple:
             room_link.rooms_env().get(f"ROOMS_{up}_HOMES"))
 
 
+def _same_folder(vendor: str, a: str, b: str) -> bool:
+    home = accounts.claude_home if vendor == "claude" else accounts.codex_home
+    return os.path.realpath(home(a)) == os.path.realpath(home(b))
+
+
+def _write_like(path: Path, text: str, mode: int) -> None:
+    """Write a new file that has `mode` from the moment it exists (a 0600 settings file stays private)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def migrate_settings() -> bool:
     """Older settings named a second login alt_claude_config_dir / alt_codex_home. Rewritten once, at start,
-    into claude_homes / codex_homes: the default login plus that folder under its own name (the folder's
-    name, e.g. ".codex-work" -> "codex-work"); backend_aliases that pointed at the old second account follow it.
-    When another list of accounts was already in effect (the *_HOMES settings or environment, the rooms
-    tool's) the old field was not used, so it is only dropped; aliases of the old second account then go to the
-    account in that list with the same folder, if there is one. The file is backed up first (settings.json.bak).
+    into claude_homes / codex_homes: the accounts that were in use without the *_HOMES variables (the
+    settings' own list, else the rooms tool's, else the default login), plus the old folder. A folder already
+    in that list keeps its name there; otherwise it is named after the folder (".codex-work" -> "codex-work"),
+    clear of every account name in use for either vendor. backend_aliases that pointed at the old second
+    account follow it. The file is backed up first (settings.json.bak), both with the old file's permissions.
     Returns whether the file was rewritten."""
     path = config.settings_path()
     try:
         text = path.read_text(encoding="utf-8")
         data = json.loads(text)
+        mode = path.stat().st_mode & 0o777
     except (OSError, ValueError):
         return False
     if not isinstance(data, dict) or not any(k in data for k in _OLD_SECOND.values()):
         return False
-    taken = {n for v in _OLD_SECOND for n in _parse_homes(data.get(f"{v}_homes"))} | set(_OLD_SECOND)
+    taken = set(_OLD_SECOND) | {n for v in _OLD_SECOND for src in _homes_sources(v, data) for n in _parse_homes(src)}
     aliases = dict(data.get("backend_aliases") or {})
     for vendor, key in _OLD_SECOND.items():
         folder = str(data.pop(key, "") or "")
         if not folder:
             continue
-        in_effect = next((h for h in (_parse_homes(v) for v in _homes_sources(vendor, data)) if h), None)
-        if in_effect is not None:   # the old field was not used; an account with the same folder takes its aliases
-            same = os.path.realpath(os.path.expanduser(folder))
-            name = next((n for n, f in in_effect.items()
-                         if f and os.path.realpath(os.path.expanduser(f)) == same), "")
-        else:
+        env, saved, room = (_parse_homes(v) for v in _homes_sources(vendor, data))
+        homes_ = dict(saved or room or {vendor: os.environ.get(_DEFAULT_ENV[vendor], "")})
+        name = next((n for n, f in homes_.items() if _same_folder(vendor, f, folder)), "")
+        if not name:
             base = Path(folder.rstrip("/\\")).name.lstrip(".") or vendor
             name = next(n for n in [base, f"{vendor}-{base}"] + [f"{vendor}-{base}-{i}" for i in range(2, 99)]
                         if n not in taken)
-            taken.add(name)
-            data[f"{vendor}_homes"] = {vendor: os.environ.get(_DEFAULT_ENV[vendor], ""), name: folder}
-        if not name:
-            continue
+            homes_[name] = folder
+        taken.add(name)
+        data[f"{vendor}_homes"] = homes_
         old = vendor + "-alt"     # the name the older versions gave that second account
         aliases = {k: (name if v == old else v) for k, v in aliases.items() if k != name}
         aliases.setdefault(old, name)
@@ -193,9 +203,10 @@ def migrate_settings() -> bool:
     i = 1
     while backup.exists():
         backup, i = path.with_name(f"{path.name}.bak{i}"), i + 1
-    backup.write_text(text, encoding="utf-8")
+    _write_like(backup, text, mode)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+    _write_like(tmp, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode)
     os.replace(tmp, path)
     return True
 

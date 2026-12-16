@@ -144,12 +144,12 @@ the top bar. Name them in settings as `claude_homes` and `codex_homes`, each `"n
 login per backend.
 
 Older versions took a second login from `alt_claude_config_dir` / `alt_codex_home` in the settings. The page
-rewrites those once when it starts: the old file is kept next to it as `settings.json.bak`, and the second
-login becomes an account in `claude_homes` / `codex_homes` named after its folder (`~/.codex-work` ->
-`codex-work`), next to the default login. If an account list was already in effect (the `*_homes` setting
-or variable, or the rooms tool's) the old field was not being used and is just removed. Conversations saved
-under the old account still find it. `SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` / `SAMPLEPICK_ALT_CODEX_HOME` are no
-longer read; the page says so when they are set.
+rewrites those once when it starts, keeping the old file next to it as `settings.json.bak` (same permissions):
+`claude_homes` / `codex_homes` get the accounts that were in use (the setting's own list, else the rooms
+tool's, else the default login) plus that folder, under the name it already has there or else named after the
+folder (`~/.codex-work` -> `codex-work`) without taking any account name in use. Conversations saved under the
+old account still find it. `SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` / `SAMPLEPICK_ALT_CODEX_HOME` are no longer
+read; the page says so when they are set.
 
 ## Optional local audio search
 
