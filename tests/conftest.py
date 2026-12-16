@@ -22,5 +22,7 @@ def clean_env(monkeypatch, tmp_path):
               "SAMPLEPICK_JUDGE_KEY", "OPENROUTER_API_KEY", "SAMPLEPICK_JUDGE_URL", "SAMPLEPICK_JUDGE_MODEL",
               "SAMPLEPICK_JUDGE_TIMEOUT", "SAMPLEPICK_LIBRARY", "SAMPLEPICK_DATA", "SAMPLEPICK_ROOT",
               "SAMPLEPICK_TIMBRE_PYTHON", "SAMPLEPICK_PHONON_URL", "SAMPLEPICK_CLAUDE_CONFIG_DIR",
-              "SAMPLEPICK_CODEX_HOME"):
+              "SAMPLEPICK_CODEX_HOME", "SAMPLEPICK_CLAUDE_HOMES", "SAMPLEPICK_CODEX_HOMES",
+              "SAMPLEPICK_PROGRAM_CONVERSATIONS"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SAMPLEPICK_ROOMS_DIR", str(tmp_path / "no-rooms"))   # not the machine's rooms install

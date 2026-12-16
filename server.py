@@ -127,10 +127,12 @@ def _parse_homes(value) -> dict:
 
 def _vendor_homes(vendor: str) -> dict:
     """{account name: folder} for one vendor, from the first of: SAMPLEPICK_<VENDOR>_HOMES, the settings'
-    <vendor>_homes, the older settings (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME and
-    alt_claude_config_dir / alt_codex_home), or the program's own default login named after the vendor."""
+    <vendor>_homes, the rooms tool's ROOMS_<VENDOR>_HOMES (same names as the room uses), the older settings
+    (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME and alt_claude_config_dir / alt_codex_home), or the
+    program's own default login named after the vendor."""
     up = vendor.upper()
-    for value in (os.environ.get(f"SAMPLEPICK_{up}_HOMES"), config.settings().get(f"{vendor}_homes")):
+    for value in (os.environ.get(f"SAMPLEPICK_{up}_HOMES"), config.settings().get(f"{vendor}_homes"),
+                  room_link.rooms_env().get(f"ROOMS_{up}_HOMES")):
         homes_ = _parse_homes(value)
         if homes_:
             return homes_

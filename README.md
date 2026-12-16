@@ -111,8 +111,9 @@ The chat is optional; the CLI does everything except the conversation.
 The page lists your own logins; only the ones you have signed in to are shown. Choose the active one in
 the top bar. Name them in settings as `claude_homes` and `codex_homes`, each `"name=folder:name=folder"`
 (or a `{"name": "folder"}` object; an empty folder is the program's default login), or with
-`SAMPLEPICK_CLAUDE_HOMES` / `SAMPLEPICK_CODEX_HOMES`. Without them it uses one default login per
-backend.
+`SAMPLEPICK_CLAUDE_HOMES` / `SAMPLEPICK_CODEX_HOMES`. Without them it uses the agent-rooms install's
+`ROOMS_CLAUDE_HOMES` / `ROOMS_CODEX_HOMES` when there is one (same names as the room), else one default
+login per backend.
 
 ## Optional local audio search
 

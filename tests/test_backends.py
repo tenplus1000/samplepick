@@ -161,6 +161,16 @@ def test_accounts_come_from_the_settings(tmp_path, monkeypatch):
     assert seen == [("claude", "team", "haiku"), ("codex", "home", "")]
 
 
+def test_accounts_from_the_rooms_tool(tmp_path, monkeypatch):
+    rooms = tmp_path / "rooms"
+    rooms.mkdir()
+    (rooms / "local.env").write_text("ROOMS_CODEX_HOMES=one=/x:two=/y\n")
+    monkeypatch.setenv("SAMPLEPICK_ROOMS_DIR", str(rooms))
+    assert server.homes() == ({"claude": ""}, {"one": "/x", "two": "/y"})   # the room's own names
+    (tmp_path / "settings.json").write_text(json.dumps({"backend_aliases": {"two": "three"}}))
+    assert server.backend_name("two") == "two"   # a name that exists wins over an older alias
+
+
 def test_older_settings_still_work(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({
         "alt_codex_home": "/second", "backend_aliases": {"old": "codex-alt"}}))
