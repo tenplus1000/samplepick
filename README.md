@@ -18,8 +18,8 @@ and macOS; on Windows, run it inside WSL. What each system needs:
 |---|---|---|---|
 | Python 3.10+ | your package manager | `sudo apt install python3` | `brew install python` (or python.org) |
 | `ffmpeg` (listening analysis only) | `sudo apt install ffmpeg` | `sudo apt install ffmpeg` | `brew install ffmpeg` |
-| chat with `claude` | Claude Code's installer | Claude Code's installer, inside WSL | Claude Code's installer; not yet usable from the page, which looks for `.credentials.json` and macOS keeps the login in the Keychain |
-| chat with `codex` | `npm i -g @openai/codex` and `sudo apt install bubblewrap` | same as Linux | not yet: the codex backend needs bubblewrap, which macOS lacks |
+| chat with `claude` | Claude Code's installer | Claude Code's installer, inside WSL | Claude Code's installer (a login kept in the Keychain counts as signed in) |
+| chat with `codex` | `npm i -g @openai/codex`; with `sudo apt install bubblewrap` it runs in a bwrap jail | same as Linux | `npm i -g @openai/codex` (runs under Codex's own Seatbelt sandbox) |
 | "show location" | `xdg-open` (your file manager) | Windows File Explorer | Finder |
 
 A launcher (a systemd service, a launchd agent, a desktop shortcut) usually starts with a short PATH. When
@@ -31,7 +31,9 @@ of the file.
 
 The macOS and WSL paths are tested by faking the system (`tests/oscheck.py`); `tests/test_platforms.py`
 fails when a function that depends on the system lacks a test on one of the three. Day-to-day use has been on
-WSL and Linux; macOS has not been tried on a real Mac yet.
+WSL and Linux; macOS has not been tried on a real Mac yet (the Keychain login and the codex chat without
+bubblewrap are tested with a fake system and a stand-in codex, and the no-bubblewrap codex path was run for
+real on Linux).
 
 ```
 git clone <this repo> samplepick && cd samplepick
@@ -121,10 +123,13 @@ answers with a JSON object and this program carries out the actions. `prompt.md`
 
 - `claude`: needs Claude Code installed and logged in. Runs from an empty temp folder with hooks, slash
   commands, MCP and tools disabled. `SAMPLEPICK_CLAUDE_CONFIG_DIR` picks another login folder.
-- `codex`: needs the Codex CLI and **bubblewrap** (`bwrap`; Linux/WSL: `apt install bubblewrap`). It runs
-  inside a bwrap jail that shows only the system, node, and the login files of the codex home. If `bwrap`
-  is missing the backend refuses to run (it never runs unjailed). `SAMPLEPICK_CODEX_HOME` picks the login
-  folder (default `~/.codex`).
+- `codex`: needs the Codex CLI, logged in. With **bubblewrap** installed (`bwrap`; Linux/WSL:
+  `apt install bubblewrap`) it runs inside a bwrap jail that shows only the system, the codex install, and
+  the login files of the codex home. Without it (macOS, or Linux without bubblewrap) it runs with a private
+  temporary `CODEX_HOME` holding only the login files, from an empty folder, with your Codex config and
+  rules ignored, every tool feature off, and Codex's own read-only sandbox; a login Codex refreshed is
+  written back. Either way your `AGENTS.md`, hooks, history and config stay out (`codex_run.py`, shared
+  with highflowlab). `SAMPLEPICK_CODEX_HOME` picks the login folder (default `~/.codex`).
 
 The chat is optional; the CLI does everything except the conversation.
 

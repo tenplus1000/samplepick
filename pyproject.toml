@@ -24,7 +24,7 @@ samplepick-server = "server:main"
 samplepick-clap = "clap_index:main"
 
 [tool.setuptools]
-py-modules = ["samplepick", "server", "sample_judge", "judge", "library", "analyze", "timbre_worker", "config", "clap_index", "accounts", "room_bridge", "room_link", "platforms"]
+py-modules = ["samplepick", "server", "sample_judge", "judge", "library", "analyze", "timbre_worker", "config", "clap_index", "accounts", "codex_run", "room_bridge", "room_link", "platforms"]
 
 [tool.setuptools.data-files]
 "share/samplepick" = ["page.html", "prompt.md", "room_guide.md"]

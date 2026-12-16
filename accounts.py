@@ -8,12 +8,20 @@ Only accounts that are actually signed in are returned, so a page can hide the r
 
 claude_homes / codex_homes: {key: folder}; an empty folder means the program's own default
 (~/.claude, ~/.codex).
+
+Works on Linux, WSL, macOS and Windows: a login is the file in the account folder, or on macOS the
+Keychain item Claude Code keeps instead; a Codex account set to keep its login in the system keyring
+counts too. Programs are found on PATH or in the usual install places.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 # Claude Code takes these aliases for --model; the plan decides which of them work.
@@ -28,6 +36,77 @@ CLAUDE_MODELS = [
 def label(key: str) -> str:
     """'team2' -> 'team 2'."""
     return re.sub(r"(\D)(\d+)$", r"\1 \2", key)
+
+
+def system() -> str:
+    """"darwin", "wsl", "linux" or "windows". Every system-specific branch asks here (tests pretend)."""
+    if sys.platform == "darwin":
+        return "darwin"
+    if sys.platform.startswith("win"):
+        return "windows"
+    try:
+        if "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower():
+            return "wsl"
+    except OSError:
+        pass
+    return "linux"
+
+
+# Where installers put claude / codex when a launcher's PATH does not have them.
+BIN_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin",
+            "~/AppData/Roaming/npm", "~/.claude/local")
+
+
+def find_program(name: str) -> str:
+    """Full path of a program: PATH first (on Windows that finds name.exe / name.cmd), then BIN_DIRS."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in BIN_DIRS:
+        for candidate in (name, name + ".exe", name + ".cmd"):
+            path = Path(d).expanduser() / candidate
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+    return ""
+
+
+def keychain_names(home: Path) -> list:
+    """The macOS Keychain item(s) Claude Code keeps this folder's login under: "Claude Code-credentials",
+    plus "-" and the first 8 hex of the folder path's sha256 when the folder is not ~/.claude."""
+    if os.path.realpath(home) == os.path.realpath(Path.home() / ".claude"):
+        return ["Claude Code-credentials"]
+    names = []
+    for form in (str(home), os.path.expanduser(str(home)), os.path.realpath(home)):
+        name = "Claude Code-credentials-" + hashlib.sha256(form.encode("utf-8")).hexdigest()[:8]
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def in_keychain(name: str) -> bool:
+    """Whether a Keychain item exists (attributes only, the secret is not read: no permission prompt)."""
+    try:
+        out = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", name],
+                             capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0
+
+
+def claude_signed_in(home: Path) -> bool:
+    if (home / ".credentials.json").is_file():
+        return True
+    return system() == "darwin" and any(in_keychain(n) for n in keychain_names(home))
+
+
+def codex_signed_in(home: Path) -> bool:
+    if (home / "auth.json").is_file():
+        return True
+    try:   # login kept in the system keyring (cli_auth_credentials_store = "keyring" or "auto")
+        text = (home / "config.toml").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return bool(re.search(r'^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"', text, re.M))
 
 
 def claude_home(folder: str) -> Path:
@@ -77,15 +156,15 @@ def accounts(claude_homes: dict, codex_homes: dict, claude_ok=None, codex_ok=Non
     claude_ok / codex_ok: optional extra checks (home Path -> bool), e.g. that the program can run here.
     """
     out = []
-    have_claude = bool(shutil.which("claude") or (Path.home() / ".local/bin/claude").is_file())
+    have_claude = bool(find_program("claude"))
     for key, folder in claude_homes.items():
         home = claude_home(folder)
-        ok = have_claude and (home / ".credentials.json").is_file() and (claude_ok(home) if claude_ok else True)
+        ok = have_claude and claude_signed_in(home) and (claude_ok(home) if claude_ok else True)
         out.append({"key": key, "label": label(key), "vendor": "claude", "ok": ok,
                     "models": CLAUDE_MODELS, "default": claude_default(home) or "sonnet"})
     for key, folder in codex_homes.items():
         home = codex_home(folder)
-        ok = (home / "auth.json").is_file() and (codex_ok(home) if codex_ok else True)
+        ok = codex_signed_in(home) and (codex_ok(home) if codex_ok else True)
         models = codex_models(home)
         out.append({"key": key, "label": label(key), "vendor": "codex", "ok": ok,
                     "models": models, "default": codex_default(home) or (models[0]["id"] if models else "")})

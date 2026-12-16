@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import accounts
+import codex_run
 import config
 import platforms
 import room_bridge
@@ -163,7 +164,7 @@ def account_warnings() -> list[str]:
 
 def account_list() -> list[dict]:
     """Every configured account; the page shows only the signed-in ones (ok)."""
-    return accounts.accounts(*homes(), codex_ok=lambda h: bool(shutil.which("bwrap")))
+    return accounts.accounts(*homes(), codex_ok=lambda h: _has_codex())
 
 
 def account(key: str) -> dict:
@@ -236,6 +237,13 @@ def run_claude(prompt: str, key: str = "", model: str = "") -> str:
     return body.get("result") or ""
 
 
+def _has_codex() -> bool:
+    try:
+        return bool(_codex_command())
+    except ChatError:
+        return False
+
+
 def _codex_command() -> str:
     configured = config.settings().get("codex_command")
     for name in ([configured] if configured else ["codex", "codex.exe"]):
@@ -245,64 +253,11 @@ def _codex_command() -> str:
     raise ChatError("codex: the `codex` command was not found")
 
 
-# bwrap shows only the system, node and the login files of CODEX_HOME, so the user's AGENTS.md, hooks,
-# history and config stay out; every tool is off. Without bwrap the backend refuses to run rather than
-# run unjailed.
+# codex_run (shared with highflowlab) keeps the user's AGENTS.md, hooks, history and config away from the
+# model and switches every tool off: in a bwrap jail where bubblewrap is installed, elsewhere (macOS, Linux
+# without it) in a private CODEX_HOME and an empty folder under Codex's own read-only sandbox.
 def codex_home(key: str = "") -> Path:
     return account(key or first_account("codex"))["home"]
-
-
-CODEX_HOME_KEEP = ("auth.json", "version.json", "installation_id", "models_cache.json")
-CODEX_DISABLED_FEATURES = (
-    "code_mode_host", "goals", "multi_agent", "in_app_local_automation",
-    "realtime_conversation", "worktrees", "workspace_dependencies",
-    "tool_call_mcp_elicitation", "mentions_v2", "shell_tool", "unified_exec", "apps",
-    "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use",
-    "in_app_browser", "plugins", "remote_plugin", "hooks", "image_generation",
-    "view_image", "skill_search", "tool_suggest", "sleep_tool",
-    "skill_mcp_dependency_install", "shell_snapshot",
-)
-
-
-def _node_root(codex: str) -> Path:
-    real = Path(os.path.realpath(codex))
-    for parent in real.parents:
-        if (parent / "bin" / "node").exists():
-            return parent
-    raise ChatError(f"codex: could not find the node install that codex runs on: {codex}")
-
-
-def codex_command(codex: str, home: Path | None = None, model: str = "") -> list[str]:
-    home = home or codex_home()
-    if not shutil.which("bwrap"):
-        raise ChatError("codex: bwrap (bubblewrap) is required to run the codex backend in its sandbox, and it was not "
-                        "found. Install it (e.g. `apt install bubblewrap`) or use the claude backend. "
-                        "Refusing to run codex without the jail.")
-    node = _node_root(codex)
-    inner = node / "bin" / "codex"
-    keep = []
-    for name in CODEX_HOME_KEEP:
-        f = home / name
-        if f.is_file():
-            keep += ["--bind", str(f), f"/cx/{name}"]
-    cmd = ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--clearenv",
-           "--ro-bind", "/usr", "/usr",
-           "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
-           "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf", "--ro-bind", "/etc/ssl", "/etc/ssl",
-           "--ro-bind", "/etc/ca-certificates", "/etc/ca-certificates", "--ro-bind", "/etc/hosts", "/etc/hosts",
-           "--ro-bind", "/etc/nsswitch.conf", "/etc/nsswitch.conf",
-           "--ro-bind", str(node), str(node),
-           "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/cx", *keep,
-           "--setenv", "PATH", f"{node}/bin:/usr/bin", "--setenv", "HOME", "/tmp", "--setenv", "CODEX_HOME", "/cx",
-           "--chdir", "/tmp",
-           str(inner) if inner.exists() else "codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",
-           "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
-           "-c", 'web_search="disabled"', "-c", "tools.web_search=false"]
-    for feature in CODEX_DISABLED_FEATURES:
-        cmd += ["--disable", feature]
-    if model:
-        cmd += ["-m", model]
-    return cmd
 
 
 def codex_text(stdout: str) -> str:
@@ -321,8 +276,7 @@ def codex_text(stdout: str) -> str:
 def run_codex(prompt: str, key: str = "", model: str = "") -> str:
     text = ("[SYSTEM]\n" + PROMPT.read_text() +
             "\n\nDo not inspect local files, run commands, or describe your process. Reply with only the JSON object.\n\n" + prompt)
-    r = subprocess.run(codex_command(_codex_command(), codex_home(key), model),
-                       input=text, capture_output=True, text=True, timeout=TIMEOUT)
+    r = codex_run.run(_codex_command(), codex_home(key), text, TIMEOUT, model=model)
     out = codex_text(r.stdout)
     if out:
         return out

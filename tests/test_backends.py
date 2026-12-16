@@ -15,38 +15,8 @@ def fake_node(tmp_path):
     return node, codex
 
 
-def test_codex_refuses_without_bwrap(tmp_path, monkeypatch):
-    _, codex = fake_node(tmp_path)
-    monkeypatch.setattr(server.shutil, "which", lambda n: str(codex) if n == "codex" else None)
-    ran = []
-    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: ran.append(a))
-    with pytest.raises(server.ChatError, match="bwrap"):
-        server.run_codex("hello")
-    assert ran == []  # nothing was run unjailed
-
-
-def test_codex_command_is_jailed(tmp_path, monkeypatch):
-    node, codex = fake_node(tmp_path)
-    home = tmp_path / "cx"
-    home.mkdir()
-    (home / "auth.json").write_text("{}")
-    (home / "config.toml").write_text("secret = 1")
-    (home / "AGENTS.md").write_text("private")
-    monkeypatch.setattr(server.shutil, "which", lambda n: "/usr/bin/" + n)
-    monkeypatch.setenv("SAMPLEPICK_CODEX_HOME", str(home))
-    cmd = server.codex_command(str(codex))
-    assert cmd[0] == "bwrap" and "--unshare-all" in cmd and "--clearenv" in cmd and "--die-with-parent" in cmd
-    assert ["--bind", str(home / "auth.json"), "/cx/auth.json"] == cmd[cmd.index("--bind"):cmd.index("--bind") + 3]
-    joined = " ".join(cmd)
-    assert "config.toml" not in joined and "AGENTS.md" not in joined  # only the login files are shown
-    assert "--sandbox" in cmd and cmd[cmd.index("--sandbox") + 1] == "read-only"
-    for feature in ("shell_tool", "hooks", "plugins"):
-        assert cmd[cmd.index(feature) - 1] == "--disable"
-    assert cmd[cmd.index("CODEX_HOME") + 1] == "/cx"
-
-
 def test_codex_run_reads_agent_message(tmp_path, monkeypatch):
-    node, codex = fake_node(tmp_path)
+    _, codex = fake_node(tmp_path)
     monkeypatch.setattr(server.shutil, "which", lambda n: str(codex) if n == "codex" else "/usr/bin/bwrap")
 
     class R:
@@ -55,9 +25,11 @@ def test_codex_run_reads_agent_message(tmp_path, monkeypatch):
             {"type": "item.completed", "item": {"type": "agent_message", "text": '{"reply":"hi"}'}}))
         stderr = ""
     seen = {}
-    monkeypatch.setattr(server.subprocess, "run", lambda argv, **k: seen.update(argv=argv, **k) or R)
-    assert server.run_codex("the prompt") == '{"reply":"hi"}'
-    assert seen["argv"][0] == "bwrap" and "the prompt" in seen["input"] and "[SYSTEM]" in seen["input"]
+    monkeypatch.setattr(server.codex_run, "run", lambda codex, home, prompt, timeout, **k: seen.update(
+        codex=codex, prompt=prompt, **k) or R)
+    assert server.run_codex("the prompt", model="gpt-x") == '{"reply":"hi"}'
+    assert seen["codex"] == str(codex) and "the prompt" in seen["prompt"] and "[SYSTEM]" in seen["prompt"]
+    assert seen["model"] == "gpt-x"
 
 
 def test_codex_missing_command(monkeypatch):
@@ -203,11 +175,8 @@ def test_older_settings_still_work(tmp_path):
         server.claude_env("claude-alt")
 
 
-def test_model_reaches_the_command(tmp_path, monkeypatch):
-    node, codex = fake_node(tmp_path)
+def test_model_reaches_the_claude_command(tmp_path, monkeypatch):
     monkeypatch.setattr(server.shutil, "which", lambda n: "/usr/bin/" + n)
-    cmd = server.codex_command(str(codex), tmp_path, "gpt-x")
-    assert cmd[-2:] == ["-m", "gpt-x"]
     monkeypatch.setattr(server, "AGENT_CWD", tmp_path / "agent")
     seen = {}
 

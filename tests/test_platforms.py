@@ -11,11 +11,12 @@ from pathlib import Path
 from oscheck import OSES
 
 ROOT = Path(__file__).resolve().parent.parent
-MARKERS = re.compile(r"(?<![\w])system\(\)|platforms\.system\(\)|sys\.platform|platforms\.LINUX|\bLINUX\b|/proc/|wslpath|explorer\.exe|"
+MARKERS = re.compile(r"(?<![\w])system\(\)|bwrap|platforms\.system\(\)|sys\.platform|platforms\.LINUX|\bLINUX\b|/proc/|wslpath|explorer\.exe|"
                      r"xdg-open|osascript|/usr/bin/security|launchctl|systemctl|/mnt/|microsoft|homebrew|"
                      r'"ps"|"open"')
 # reached on one system only (the function that calls it is tested on all three): only that one is required
-SINGLE = {"samplepick.to_win": ("wsl",), "platforms._ps": ("darwin",)}
+SINGLE = {"samplepick.to_win": ("wsl",), "platforms._ps": ("darwin",), "accounts.in_keychain": ("darwin",),
+          "codex_run.bwrap_command": ("wsl", "linux")}   # Keychain: macOS only; bwrap: Linux and WSL only
 
 
 def _defs(tree):
