@@ -782,6 +782,7 @@ function loadAgents() {
   return api("/api/agents").then(function (r) {
     if (r.error) { return; }
     ACCOUNTS = r.accounts || []; ROOM = r.room || {};
+    (r.warnings || []).forEach(function (w) { toast(w); });
     renderAccounts();
   });
 }

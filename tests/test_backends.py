@@ -161,6 +161,16 @@ def test_accounts_come_from_the_settings(tmp_path, monkeypatch):
     assert seen == [("claude", "team", "haiku"), ("codex", "home", "")]
 
 
+def test_one_name_is_one_account(monkeypatch):
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", "main=/testC")
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", "main=/testX:work=/w")
+    assert server.homes() == ({}, {"work": "/w"})   # neither "main": it cannot say which one is meant
+    assert server.backend_name("main") == "work" and str(server.codex_home()) == "/w"
+    with pytest.raises(server.ChatError, match="no such account"):
+        server.claude_env("main")
+    assert len(server.account_warnings()) == 1 and "main" in server.account_warnings()[0]
+
+
 def test_accounts_from_the_rooms_tool(tmp_path, monkeypatch):
     rooms = tmp_path / "rooms"
     rooms.mkdir()

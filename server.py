@@ -146,8 +146,18 @@ def _vendor_homes(vendor: str) -> dict:
 
 
 def homes() -> tuple[dict, dict]:
-    """({name: claude config folder}, {name: codex home}): the accounts the user set up, none built in."""
-    return _vendor_homes("claude"), _vendor_homes("codex")
+    """({name: claude config folder}, {name: codex home}): the accounts the user set up, none built in.
+    A name set for both vendors is not used for either (see account_warnings()): it cannot say which one."""
+    claude, codex = _vendor_homes("claude"), _vendor_homes("codex")
+    return {k: v for k, v in claude.items() if k not in codex}, {k: v for k, v in codex.items() if k not in claude}
+
+
+def account_warnings() -> list[str]:
+    claude, codex = _vendor_homes("claude"), _vendor_homes("codex")
+    return [_tr(f"Both Claude and Codex have an account named \"{k}\", so neither is used: rename one of them "
+                "in the settings (claude_homes / codex_homes).",
+                f"Claude 和 Codex 都有叫「{k}」的帳號，兩個都不能用：請在設定（claude_homes／codex_homes）把其中一個改名。")
+            for k in codex if k in claude]
 
 
 def account_list() -> list[dict]:
@@ -175,6 +185,8 @@ def backend_name(name: str = "") -> str:
     for vendor, homes_ in (("codex", codex), ("claude", claude)):
         if name.startswith(vendor) and homes_:
             return next(iter(homes_))
+    if not (claude or codex):
+        raise ChatError(" ".join(account_warnings()) or "no accounts are set up")
     return next(iter(claude or codex))
 
 
@@ -754,7 +766,8 @@ def leave_room(cid: str):
 
 
 def agents_state() -> dict:
-    return {"accounts": [a for a in account_list() if a["ok"]], "room": room_bridge.room()}
+    return {"accounts": [a for a in account_list() if a["ok"]], "room": room_bridge.room(),
+            "warnings": account_warnings()}
 
 
 # ---- actions ----
