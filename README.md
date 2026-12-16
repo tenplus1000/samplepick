@@ -108,9 +108,11 @@ answers with a JSON object and this program carries out the actions. `prompt.md`
 
 The chat is optional; the CLI does everything except the conversation.
 
-The page offers two logins per backend. Choose the active one in the top bar. Set the second
-login folders in `alt_claude_config_dir` and `alt_codex_home` in settings, or use
-`SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR` and `SAMPLEPICK_ALT_CODEX_HOME`. Use a folder you have signed in to.
+The page lists your own logins; only the ones you have signed in to are shown. Choose the active one in
+the top bar. Name them in settings as `claude_homes` and `codex_homes`, each `"name=folder:name=folder"`
+(or a `{"name": "folder"}` object; an empty folder is the program's default login), or with
+`SAMPLEPICK_CLAUDE_HOMES` / `SAMPLEPICK_CODEX_HOMES`. Without them it uses one default login per
+backend.
 
 ## Optional local audio search
 

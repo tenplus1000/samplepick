@@ -136,8 +136,11 @@ def list_convs() -> list[dict]:
     for f in _talks_dir().glob("*.json"):
         c = load_conv(f.stem)
         if c:
+            ag = c.get("agent") or {}
             out.append({"id": c["id"], "title": c["title"], "updated": c.get("updated") or "", "ts": c.get("ts") or 0,
-                        "count": sum(1 for m in c["messages"] if m.get("role") == "user")})
+                        "count": sum(1 for m in c["messages"] if m.get("role") == "user"),
+                        "backend": c.get("backend") or "", "model": c.get("model") or "",
+                        "room": ag.get("room") or "", "member": ag.get("name") or ""})
     return sorted(out, key=lambda c: (c["ts"], c["updated"], c["id"]), reverse=True)
 
 
@@ -146,7 +149,19 @@ def set_current(cid: str):
     (DATA / "current.txt").write_text(cid)
 
 
+def pinned_talk() -> str:
+    """SAMPLEPICK_TALK pins the CLI to one conversation (a room member works on its own conversation
+    while the page may have another one open); data/current.txt is then neither read nor changed."""
+    return os.environ.get("SAMPLEPICK_TALK", "").strip()
+
+
 def current_conv() -> dict:
+    pin = pinned_talk()
+    if pin:
+        c = load_conv(pin) if _valid_id(pin) else None
+        if c is None:
+            raise ValueError(f"no such conversation: {pin}")
+        return c
     try:
         cid = (DATA / "current.txt").read_text().strip()
     except OSError:
@@ -390,8 +405,19 @@ def _store(d: dict):
 
 
 def new_list():
-    """A new numbered list is a new conversation."""
-    new_conv()
+    """A new numbered list is a new conversation (not for a pinned conversation: its numbers keep going)."""
+    if not pinned_talk():
+        new_conv()
+
+
+def show_in_talk(*msgs):
+    """A pinned conversation (a room member's) also gets the display messages the page draws: result
+    cards, saved lines. The page's own chat adds these itself, so this only runs when pinned."""
+    if not pinned_talk() or not msgs:
+        return
+    c = current_conv()
+    c["messages"] += list(msgs)
+    save_conv(c)
 
 
 def list_items() -> list[dict]:
@@ -878,15 +904,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "ask":
-            _out(ask(args.question, args.type, args.words, args.key, args.bpm,
-                     json.loads(args.options) if args.options else None, args.slot, args.new, args.like,
-                     args.like_item, args.sound, args.other_packs, args.exclude_pack))
+            got = ask(args.question, args.type, args.words, args.key, args.bpm,
+                      json.loads(args.options) if args.options else None, args.slot, args.new, args.like,
+                      args.like_item, args.sound, args.other_packs, args.exclude_pack)
+            _out(got)
+            show_in_talk({"role": "judge", "slot": args.slot or "", "question": args.question, "asked": got["asked"],
+                          "ns": [i["n"] for i in got["items"]], **({"like": got["like"]} if got.get("like") else {})})
         elif args.cmd == "index":
             _out(index_library(args.library))
         elif args.cmd == "analyze":
             _out(analyze_library(args.type, args.words, args.key, args.bpm, args.limit))
         elif args.cmd == "look":
-            _out(look(args.folder))
+            got = look(args.folder)
+            _out(got)
+            show_in_talk({"role": "look", "folder": got["folder"], "files": [f["file"] for f in got["files"]]})
         elif args.cmd == "list":
             _out({"items": list_items()})
         elif args.cmd == "reveal":
@@ -894,7 +925,10 @@ def main(argv=None):
         elif args.cmd == "save":
             nums = [x for x in args.items if x.isdigit()]
             paths = [x for x in args.items if not x.isdigit()]
-            _out(save(args.folder, nums, paths, args.open))
+            r = save(args.folder, nums, paths, args.open)
+            _out(r)
+            if "error" not in r:
+                show_in_talk({"role": "result", "text": f"[saved] {r['folder']}: added {len(r['added'])}, skipped {len(r['skipped'])}"})
         elif args.cmd == "rename":
             r = rename_folder(args.old, args.new)
             _out(r)
@@ -907,12 +941,17 @@ def main(argv=None):
             if args.edit_file:
                 args.set = Path(args.edit_file).read_text()
             if args.set is not None:
-                _out({"changed": set_notes(args.set, "user")})
+                changed = set_notes(args.set, "agent" if pinned_talk() else "user")
+                _out({"changed": changed})
+                if changed:
+                    show_in_talk({"role": "note", "by": "agent"})
             else:
                 print(get_notes())
         elif args.cmd == "block":
             r = block([x for x in args.items if x.isdigit()], [x for x in args.items if not x.isdigit()], args.why)
             _out(r)
+            if "error" not in r:
+                show_in_talk({"role": "block", "names": [b["name"] for b in r["blocked"]], "why": r["why"]})
             return 1 if "error" in r else 0
         elif args.cmd == "unblock":
             r = unblock(args.target)

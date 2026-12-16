@@ -11,15 +11,21 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import accounts
 import config
+import room_bridge
+import room_link
 import samplepick as sp
 
 PROMPT = config.asset("prompt.md")
@@ -42,7 +48,8 @@ def data_dir() -> Path:
 def load_talk() -> dict:
     c = sp.current_conv()
     return {"id": c["id"], "title": c["title"], "renamed": c.get("renamed", False),
-            "messages": c["messages"], "backend": backend_name(c["backend"])}
+            "messages": c["messages"], "backend": backend_name(c["backend"]), "model": c.get("model") or "",
+            "agent": c.get("agent")}
 
 
 def save_talk(d: dict):
@@ -50,7 +57,7 @@ def save_talk(d: dict):
     c = sp.load_conv(d["id"])
     if c is None:
         return
-    c["messages"], c["backend"] = d["messages"], d["backend"]
+    c["messages"], c["backend"], c["model"] = d["messages"], d["backend"], d.get("model") or ""
     if d.get("title") is not None:
         c["title"] = d["title"]
     sp.save_conv(c)
@@ -95,36 +102,93 @@ def transcript(messages: list[dict]) -> str:
 AGENT_CWD = Path(tempfile.gettempdir()) / "samplepick-agent"
 
 
-def alt_login(name: str) -> Path:
-    key = "SAMPLEPICK_ALT_" + name.upper()
-    folder = os.environ.get(key) or config.settings().get("alt_" + name)
-    if not folder:
-        raise ChatError(f"Set {key} to use the second login")
-    return Path(folder).expanduser()
+# ---- accounts: Claude config folders and Codex homes from the user's own settings (accounts.py reads them) ----
+
+def _parse_homes(value) -> dict:
+    """'name=folder:name=folder' (as the rooms tool's ROOMS_*_HOMES), or a {name: folder} mapping; an empty
+    folder is the program's own default login."""
+    if isinstance(value, dict):
+        return {str(k): str(v or "") for k, v in value.items()}
+    out = {}
+    for part in str(value or "").split(":"):
+        name, sep, folder = part.strip().partition("=")
+        if sep and name.strip():
+            out[name.strip()] = folder.strip()
+    return out
 
 
-def backend_name(name: str) -> str:
-    if name in RUNNERS:
-        return name
-    # Saved conversations and already-open tabs may use an older backend name.
-    alias = config.settings().get("backend_aliases", {}).get(name)
-    return alias if alias in RUNNERS else "claude"
+def _vendor_homes(vendor: str) -> dict:
+    """{account name: folder} for one vendor, from the first of: SAMPLEPICK_<VENDOR>_HOMES, the settings'
+    <vendor>_homes, the older settings (SAMPLEPICK_CLAUDE_CONFIG_DIR / SAMPLEPICK_CODEX_HOME and
+    alt_claude_config_dir / alt_codex_home), or the program's own default login named after the vendor."""
+    up = vendor.upper()
+    for value in (os.environ.get(f"SAMPLEPICK_{up}_HOMES"), config.settings().get(f"{vendor}_homes")):
+        homes_ = _parse_homes(value)
+        if homes_:
+            return homes_
+    one, alt = ("SAMPLEPICK_CLAUDE_CONFIG_DIR", "claude_config_dir") if vendor == "claude" else \
+        ("SAMPLEPICK_CODEX_HOME", "codex_home")
+    homes_ = {vendor: os.environ.get(one, "")}
+    second = os.environ.get("SAMPLEPICK_ALT_" + alt.upper()) or config.settings().get("alt_" + alt)
+    if second:
+        homes_[vendor + "-alt"] = second
+    return homes_
 
 
-def claude_env(account: int = 1) -> dict:
-    """SAMPLEPICK_CLAUDE_CONFIG_DIR names the login (config folder) to use; unset means claude's own default."""
+def homes() -> tuple[dict, dict]:
+    """({name: claude config folder}, {name: codex home}): the accounts the user set up, none built in."""
+    return _vendor_homes("claude"), _vendor_homes("codex")
+
+
+def account_list() -> list[dict]:
+    """Every configured account; the page shows only the signed-in ones (ok)."""
+    return accounts.accounts(*homes(), codex_ok=lambda h: bool(shutil.which("bwrap")))
+
+
+def account(key: str) -> dict:
+    """{key, vendor, folder, home}: folder is what the settings say ('' = default), home the real path."""
+    claude, codex = homes()
+    if key in claude:
+        return {"key": key, "vendor": "claude", "folder": claude[key], "home": accounts.claude_home(claude[key])}
+    if key in codex:
+        return {"key": key, "vendor": "codex", "folder": codex[key], "home": accounts.codex_home(codex[key])}
+    raise ChatError(f"no such account: {key} (set claude_homes / codex_homes)")
+
+
+def backend_name(name: str = "") -> str:
+    """The account to use for a saved name: itself, its alias (settings backend_aliases), else the first account
+    of the same vendor (a name from older settings starts with it), else the first account."""
+    claude, codex = homes()
+    for n in (name, config.settings().get("backend_aliases", {}).get(name) or ""):
+        if n in claude or n in codex:
+            return n
+    for vendor, homes_ in (("codex", codex), ("claude", claude)):
+        if name.startswith(vendor) and homes_:
+            return next(iter(homes_))
+    return next(iter(claude or codex))
+
+
+def vendor_of(key: str) -> str:
+    return "codex" if backend_name(key) in homes()[1] else "claude"
+
+
+def first_account(vendor: str) -> str:
+    return next(iter(homes()[0 if vendor == "claude" else 1]), "")
+
+
+def claude_env(key: str = "") -> dict:
+    """The environment for one Claude login: CLAUDE_CONFIG_DIR is its folder (unset for claude's own default)."""
     # also drop a parent Claude Code session's variables (CLAUDECODE, CLAUDE_CODE_*): with them the child
     # rides on that session's login instead of the one chosen here
     env = {k: v for k, v in os.environ.items()
            if k != "CLAUDE_CONFIG_DIR" and k != "CLAUDECODE" and not k.startswith("CLAUDE_CODE_") and k != "CLAUDE_PID"}
-    if account == 2:
-        env["CLAUDE_CONFIG_DIR"] = str(alt_login("claude_config_dir"))
-    elif os.environ.get("SAMPLEPICK_CLAUDE_CONFIG_DIR"):
-        env["CLAUDE_CONFIG_DIR"] = os.environ["SAMPLEPICK_CLAUDE_CONFIG_DIR"]
+    folder = account(key or first_account("claude"))["folder"]
+    if folder:
+        env["CLAUDE_CONFIG_DIR"] = str(Path(folder).expanduser())
     return env
 
 
-def run_claude(prompt: str, account: int = 1) -> str:
+def run_claude(prompt: str, key: str = "", model: str = "") -> str:
     cwd = AGENT_CWD
     cwd.mkdir(exist_ok=True)
     if not shutil.which("claude"):
@@ -132,9 +196,9 @@ def run_claude(prompt: str, account: int = 1) -> str:
     r = subprocess.run(["claude", "-p", "--output-format", "json", "--system-prompt", PROMPT.read_text(),
                         "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                         "--setting-sources", "project", "--settings", '{"disableAllHooks": true}',
-                        "--tools", ""],
+                        "--tools", ""] + (["--model", model] if model else []),
                        input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=cwd,
-                       env=claude_env(account))
+                       env=claude_env(key))
     try:
         body = json.loads(r.stdout)
     except ValueError:
@@ -155,11 +219,9 @@ def _codex_command() -> str:
 
 # bwrap shows only the system, node and the login files of CODEX_HOME, so the user's AGENTS.md, hooks,
 # history and config stay out; every tool is off. Without bwrap the backend refuses to run rather than
-# run unjailed. SAMPLEPICK_CODEX_HOME names the login folder; unset means codex's own default (~/.codex).
-def codex_home(account: int = 1) -> Path:
-    if account == 2:
-        return alt_login("codex_home")
-    return Path(os.environ.get("SAMPLEPICK_CODEX_HOME") or Path.home() / ".codex").expanduser()
+# run unjailed.
+def codex_home(key: str = "") -> Path:
+    return account(key or first_account("codex"))["home"]
 
 
 CODEX_HOME_KEEP = ("auth.json", "version.json", "installation_id", "models_cache.json")
@@ -182,7 +244,7 @@ def _node_root(codex: str) -> Path:
     raise ChatError(f"codex: could not find the node install that codex runs on: {codex}")
 
 
-def codex_command(codex: str, home: Path | None = None) -> list[str]:
+def codex_command(codex: str, home: Path | None = None, model: str = "") -> list[str]:
     home = home or codex_home()
     if not shutil.which("bwrap"):
         raise ChatError("codex: bwrap (bubblewrap) is required to run the codex backend in its sandbox, and it was not "
@@ -210,37 +272,47 @@ def codex_command(codex: str, home: Path | None = None) -> list[str]:
            "-c", 'web_search="disabled"', "-c", "tools.web_search=false"]
     for feature in CODEX_DISABLED_FEATURES:
         cmd += ["--disable", feature]
+    if model:
+        cmd += ["-m", model]
     return cmd
 
 
-def run_codex(prompt: str, account: int = 1) -> str:
-    text = ("[SYSTEM]\n" + PROMPT.read_text() +
-            "\n\nDo not inspect local files, run commands, or describe your process. Reply with only the JSON object.\n\n" + prompt)
-    r = subprocess.run(codex_command(_codex_command(), codex_home(account)),
-                       input=text, capture_output=True, text=True, timeout=TIMEOUT)
-    events = []
-    for ln in (r.stdout or "").splitlines():
+def codex_text(stdout: str) -> str:
+    """The last agent message of a `codex exec --json` run ('' if none)."""
+    for ln in reversed((stdout or "").splitlines()):
         try:
-            events.append(json.loads(ln))
+            e = json.loads(ln)
         except ValueError:
-            pass
-    for e in reversed(events):
+            continue
         item = e.get("item") or {}
         if e.get("type") == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
             return item["text"]
+    return ""
+
+
+def run_codex(prompt: str, key: str = "", model: str = "") -> str:
+    text = ("[SYSTEM]\n" + PROMPT.read_text() +
+            "\n\nDo not inspect local files, run commands, or describe your process. Reply with only the JSON object.\n\n" + prompt)
+    r = subprocess.run(codex_command(_codex_command(), codex_home(key), model),
+                       input=text, capture_output=True, text=True, timeout=TIMEOUT)
+    out = codex_text(r.stdout)
+    if out:
+        return out
     raise ChatError("codex: " + ((r.stderr or "").strip()[-300:] or "no text came back"))
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex,
-           "claude-alt": lambda prompt: run_claude(prompt, 2),
-           "codex-alt": lambda prompt: run_codex(prompt, 2)}
 RUNNER = None  # tests: a function (backend, prompt) -> reply text
 
 
-def call_model(backend: str, prompt: str) -> str:
+def call_model(backend: str, prompt: str, model: str = "") -> str:
     t0 = time.time()
     try:
-        out = RUNNER(backend, prompt) if RUNNER else RUNNERS[backend](prompt)
+        if RUNNER:
+            out = RUNNER(backend, prompt)
+        elif vendor_of(backend) == "codex":
+            out = run_codex(prompt, backend_name(backend), model)
+        else:
+            out = run_claude(prompt, backend_name(backend), model)
     except subprocess.TimeoutExpired:
         log_call(backend, time.time() - t0, len(prompt), 0, False)
         raise ChatError(f"{backend} timed out ({TIMEOUT} s)")
@@ -267,16 +339,340 @@ def parse_reply(text: str) -> dict | None:
     return None
 
 
-def get_reply(backend: str, messages: list[dict]) -> tuple[dict, str]:
+def get_reply(backend: str, messages: list[dict], model: str = "") -> tuple[dict, str]:
     prompt = transcript(messages)
-    raw = call_model(backend, prompt)
+    raw = call_model(backend, prompt, model)
     d = parse_reply(raw)
     if d is None:
-        raw = call_model(backend, prompt + "\n[USER]\n(Your last reply was not JSON. Reply with a single JSON object {\"reply\":…, \"actions\":[…]} and nothing else.)\n\n[ASSISTANT]\n")
+        raw = call_model(backend, model=model, prompt=prompt + "\n[USER]\n(Your last reply was not JSON. Reply with a single JSON object {\"reply\":…, \"actions\":[…]} and nothing else.)\n\n[ASSISTANT]\n")
         d = parse_reply(raw)
     if d is None:
         raise ChatError("The model's reply was not JSON, and a retry failed too.")
     return d, raw
+
+
+# ---- a conversation called into the room: a real CLI session that works the CLI itself ----
+# Out of the room each call is stateless (above). "Call to the room" opens the conversation as a real
+# session (Claude: claude -p --session-id; Codex: codex exec without --ephemeral) with the room guide and
+# the transcript so far, then registers it as a room member (room_link). From then on the room wakes it
+# and it runs samplepick.py itself, pinned to its own conversation (SAMPLEPICK_TALK).
+
+ROOM_GUIDE = config.asset("room_guide.md")
+SEED_TIMEOUT = 600
+WATCH_OTHER = 1800  # how long the page keeps watching for another member's answer (seconds)
+
+
+def member_cwd() -> str:
+    return str(config.HERE)
+
+
+def cli_command(cid: str) -> str:
+    """The samplepick.py command a member uses: bound to this conversation and to this page's data."""
+    env = [("SAMPLEPICK_DATA", sp.DATA), ("SAMPLEPICK_ROOT", sp.ROOT)]
+    env += [(k, os.environ[k]) for k in ("SAMPLEPICK_CONFIG", "SAMPLEPICK_LIBRARY") if os.environ.get(k)]
+    env.append(("SAMPLEPICK_TALK", cid))
+    return " ".join(f"{k}={shlex.quote(str(v))}" for k, v in env) + \
+        f" {shlex.quote(sys.executable)} {shlex.quote(str(config.HERE / 'samplepick.py'))}"
+
+
+def guide(c: dict) -> str:
+    return (ROOM_GUIDE.read_text().replace("@CMD@", cli_command(c["id"])).replace("@TALK@", c["id"])
+            .replace("@TITLE@", c["title"]).replace("@DATA@", str(sp.DATA)).replace("@ROOT@", str(sp.ROOT)))
+
+
+def guide_file(c: dict) -> Path:
+    f = data_dir() / "room" / f"guide-{c['id']}.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(guide(c) + "\n\n## How to pick (the page's own instructions; use the commands above instead of its JSON)\n\n"
+                 + PROMPT.read_text())
+    return f
+
+
+def _codex_env(home: Path) -> dict:
+    codex = _codex_command()
+    env = dict(os.environ, CODEX_HOME=str(home), ROOMS_DISPATCHED="1")
+    env["PATH"] = str(Path(os.path.realpath(codex)).parent) + os.pathsep + str(Path(codex).parent) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def session_turn(ag: dict, text: str, new: bool = False) -> str:
+    """One turn of the conversation's real CLI session, run by this tool (only while it is not in a room).
+    new: start it (Claude gets the id from ag, Codex gives one back and it is stored in ag). Returns the reply."""
+    acct = account(ag["account"])
+    if acct["vendor"] == "claude":
+        if not shutil.which("claude"):
+            raise ChatError("claude: the `claude` command was not found")
+        env = dict(claude_env(acct["key"]), ROOMS_DISPATCHED="1")
+        cmd = ["claude", "-p", "--output-format", "json", "--permission-mode", "auto",
+               *(["--session-id"] if new else ["--resume"]), ag["id"], *(["--model", ag["model"]] if ag.get("model") else [])]
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=SEED_TIMEOUT, cwd=ag["cwd"], env=env)
+        try:
+            body = json.loads(r.stdout)
+        except ValueError:
+            raise ChatError("claude: " + (r.stderr or r.stdout)[-300:])
+        if r.returncode or body.get("is_error"):
+            raise ChatError("claude: " + str(body.get("result") or r.stderr)[-300:])
+        return body.get("result") or ""
+    head = [_codex_command(), "exec"] + ([] if new else ["resume", ag["id"]])
+    cmd = head + ["--json", "--skip-git-repo-check", *(["-s", "read-only"] if new else []),
+                  *(["-m", ag["model"]] if ag.get("model") else []), "-"]
+    r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=SEED_TIMEOUT, cwd=ag["cwd"],
+                       env=_codex_env(acct["home"]))
+    if new:
+        for ln in (r.stdout or "").splitlines():
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if e.get("type") == "thread.started" and e.get("thread_id"):
+                ag["id"] = e["thread_id"]
+                break
+        if not ag.get("id"):
+            raise ChatError("codex: no conversation id came back: " + ((r.stderr or "").strip()[-300:]))
+    out = codex_text(r.stdout)
+    if r.returncode and not out:
+        raise ChatError("codex: " + ((r.stderr or "").strip()[-300:] or "the turn failed"))
+    return out
+
+
+def seed(c: dict, key: str, model: str) -> dict:
+    """Open the conversation as a real session: the guide, then the transcript so far."""
+    ag = {"vendor": vendor_of(key), "account": backend_name(key), "model": model or "", "cwd": member_cwd(),
+          "id": str(uuid.uuid4()) if vendor_of(key) == "claude" else ""}
+    past = transcript(c["messages"]).rsplit("\n\n[ASSISTANT]\n", 1)[0] if c["messages"] else "(nothing yet)"
+    text = (guide(c) + f"\n\nThe page's own instructions for picking are in {guide_file(c)} (under 'How to pick'); "
+            "read them when you start working.\n\n## The conversation so far (on the page)\n\n" + past +
+            "\n\n---\nDo not run any command now. Reply with one line saying you are ready; from now on you are woken "
+            "by messages in the room.")
+    session_turn(ag, text, new=True)
+    ag["seen"] = len(c["messages"])
+    return ag
+
+
+def catch_up(c: dict, ag: dict):
+    """Messages said on the page (stateless) since the session last saw the conversation go in first."""
+    later = [m for m in c["messages"][ag.get("seen", 0):] if m["role"] in ("user", "assistant", "result")]
+    if later:
+        session_turn(ag, "Said on the page while you were out of the room (for context, do not reply to it now; "
+                         "reply with one line):\n\n" + transcript(later).rsplit("\n\n[ASSISTANT]\n", 1)[0])
+    ag["seen"] = len(c["messages"])
+
+
+def _members() -> dict | None:
+    """{session: member} of the room; None when there is no room to ask (then nothing is concluded)."""
+    r = room_bridge.room()
+    return {m["session"]: m for m in r["members"]} if r else None
+
+
+def public_agent(ag, members=None) -> dict | None:
+    """What the page needs: vendor, account, model, room, name and whether it is on (not marked off)."""
+    if not ag:
+        return None
+    out = {k: ag.get(k) for k in ("vendor", "account", "model", "room", "name")}
+    if ag.get("room"):
+        members = members if members is not None else _members()
+        if members is None:
+            out["on"] = None    # the rooms server did not answer
+        elif ag.get("id") not in members:   # moved out of the room from somewhere else: back to "not in a room"
+            out["room"] = ""
+        else:
+            out["on"] = not members[ag["id"]]["off"]
+    return out
+
+
+def sync_room(c: dict, members=None) -> bool:
+    """Forget the room of a conversation that is no longer in it (someone moved it out). True if changed."""
+    ag = c.get("agent")
+    if not (ag and ag.get("room")):
+        return False
+    members = members if members is not None else _members()
+    if members is None or ag.get("id") in members:   # no answer, or still there
+        return False
+    ag["room"] = ""
+    c["watch"] = [w for w in c.get("watch", []) if not w.get("own")]
+    return True
+
+
+NAME_RE = re.compile(r"[^\s@,，:：]{1,24}")
+
+
+def to_room(cid: str, name: str, key: str = "", model=None) -> dict:
+    c = sp.load_conv(cid)
+    if c is None:
+        raise ValueError(f"no such conversation: {cid}")
+    r = room_bridge.room()
+    if not r:
+        raise ValueError("this tool is not attached to a room (or the rooms server is not running)")
+    name = (name or "").strip()
+    if not NAME_RE.fullmatch(name):
+        raise ValueError("the member name must be 1-24 characters without spaces, @, commas or colons")
+    ag = c.get("agent") or {}
+    if ag.get("room") and ag.get("id") in (_members() or {}):
+        raise ValueError("it is already in the room")
+    if any(m["name"] == name and m["session"] != ag.get("id") for m in r["members"]):
+        raise ValueError(f"the room already has a member called {name}")
+    key = backend_name(key or c.get("backend") or "")
+    model = c.get("model") or "" if model is None else str(model)
+    if ag and ag.get("vendor") != vendor_of(key):
+        ag = {}
+    if not ag:
+        ag = seed(c, key, model)
+    else:
+        if ag["account"] != key:
+            room_link.set_account(ag["vendor"], ag["id"], room_link.account_name(ag["vendor"], account(key)["home"], key),
+                                  account(ag["account"])["home"], account(key)["home"])
+            ag["account"] = key
+        ag["model"] = model
+        catch_up(c, ag)
+    acct = account(ag["account"])
+    room_link.adopt(ag["vendor"], ag["id"], name, r["id"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
+                    acct["home"], ag["cwd"], ag.get("model") or "")
+    c = sp.load_conv(cid) or c   # it may have changed while the session was opened
+    ag.update(room=r["id"], name=name)
+    c["agent"], c["backend"], c["model"] = ag, ag["account"], ag.get("model") or ""
+    c["watch"] = [w for w in c.get("watch", []) if not w.get("own")] + [{"name": name, "since": latest_seq(), "own": True}]
+    c["messages"].append({"role": "note", "by": "room", "text": f"{name} @ {r['id']}"})
+    sp.save_conv(c)
+    return c
+
+
+def latest_seq() -> int:
+    rid = room_bridge.room_id()
+    try:
+        rows = room_bridge._call("GET", f"/api/rooms/{rid}/history", limit=1) if rid else []
+    except Exception:
+        rows = []
+    return int(rows[-1]["seq"]) if rows else 0
+
+
+def set_online(cid: str, on: bool) -> dict:
+    c = sp.load_conv(cid)
+    ag = (c or {}).get("agent") or {}
+    if not ag.get("room"):
+        raise ValueError("it is not in a room")
+    room_link.set_online(ag["name"], ag["id"], on)
+    return c
+
+
+def change_account(cid: str, key: str, model=None) -> dict:
+    """The account (or model) buttons on a conversation that has a real session. Returns the conversation
+    to show: the same one, or a new one when the vendor changed (the two vendors' records do not mix)."""
+    c = sp.load_conv(cid)
+    if c is None:
+        raise ValueError(f"no such conversation: {cid}")
+    key = backend_name(key)
+    ag = c.get("agent")
+    if not ag:
+        c["backend"] = key
+        if model is not None:
+            c["model"] = str(model)
+        sp.save_conv(c)
+        return c
+    members = _members()
+    if sync_room(c, members):
+        sp.save_conv(c)
+    pub = public_agent(ag, members)
+    if vendor_of(key) != ag["vendor"]:
+        if pub.get("room") and pub.get("on"):
+            raise ValueError("it is online in the room: take it offline before changing the vendor")
+        if pub.get("room"):
+            room_link.move_out(ag["name"], ag["id"])
+            ag["room"] = ""
+            c["watch"] = [w for w in c.get("watch", []) if not w.get("own")]
+            sp.save_conv(c)
+        fresh = sp.new_conv()
+        fresh["backend"], fresh["model"] = key, "" if model is None else str(model)
+        sp.save_conv(fresh)
+        return fresh
+    if key != ag["account"]:
+        room_link.set_account(ag["vendor"], ag["id"], room_link.account_name(ag["vendor"], account(key)["home"], key),
+                              account(ag["account"])["home"], account(key)["home"])
+        ag["account"] = key
+    if model is not None and str(model) != (ag.get("model") or ""):
+        ag["model"] = str(model)
+        room_link.set_model(ag["vendor"], ag["id"], ag["model"])
+    c["backend"], c["model"] = ag["account"], ag.get("model") or ""
+    sp.save_conv(c)
+    return c
+
+
+def room_send(cid: str, text: str, name: str = "", selected=()) -> dict:
+    """Send the page's message into the room, to the conversation's own member or to another member."""
+    c = sp.load_conv(cid)
+    if c is None:
+        raise ValueError(f"no such conversation: {cid}")
+    ag = c.get("agent") or {}
+    own = not name or name == ag.get("name")
+    if own:
+        if not ag.get("room"):
+            raise ValueError("this conversation is not in the room")
+        name = ag["name"]
+    sel = [int(x) for x in selected if str(x).lstrip("-").isdigit()]
+    body = f"〔{_tr('Sample Pick page', '挑 sample 頁面')}〕{text}"
+    if sel:
+        body += f"\n[ticked: {', '.join(map(str, sel))}]"
+    if not own:
+        body += (f"\n\nThis is about the Sample Pick conversation {c['id']} (\"{c['title']}\"). How to work on it with "
+                 f"the samplepick command: read {guide_file(c)}. Answer in the room.")
+    seq = room_bridge.send(name, body)
+    user = {"role": "user", "text": text + (f"[ticked: {', '.join(map(str, sel))}]" if sel else ""), "to": name}
+    c = sp.load_conv(cid) or c
+    c["messages"].append(user)
+    if not own:
+        c.setdefault("watch", []).append({"name": name, "since": seq, "until": time.time() + WATCH_OTHER})
+    if not c.get("renamed") and sum(m["role"] == "user" for m in c["messages"]) == 1 and sp.title_from(text):
+        c["title"] = sp.title_from(text)
+    sp.save_conv(c)
+    return {"seq": seq, "messages": [user], "title": c["title"]}
+
+
+def _tr(en: str, tw: str) -> str:
+    return tw if config.settings().get("language") == "zh-Hant" else en
+
+
+def poll(cid: str, n: int) -> dict:
+    """Bring in what room members said for this conversation, then return its messages after the first n."""
+    c = sp.load_conv(cid)
+    if c is None:
+        raise ValueError(f"no such conversation: {cid}")
+    members = _members() if c.get("agent") else {}
+    changed = sync_room(c, members) if c.get("agent") else False
+    keep = []
+    for w in c.get("watch", []):
+        try:
+            got = room_bridge.replies(w["name"], int(w["since"]))
+        except Exception:
+            got = []
+        for r in got:
+            c["messages"].append({"role": "assistant", "from": w["name"], "seq": r["seq"],
+                                  "text": re.sub(r"^(?:@\S+\s*)+", "", r["text"])})
+            w["since"] = max(int(w["since"]), r["seq"])
+            changed = True
+        if w.get("own") or (not got and time.time() < w.get("until", 0)):
+            keep.append(w)
+    if changed or len(keep) != len(c.get("watch", [])):
+        c["watch"] = keep
+        sp.save_conv(c)
+    out = {"messages": c["messages"][n:], "count": len(c["messages"]), "agent": public_agent(c.get("agent"), members),
+           "waiting": [w["name"] for w in keep if not w.get("own")], "title": c["title"]}
+    if cid == sp.current_conv()["id"]:
+        out.update(items=sp.with_counts(sp.list_items()), folders=sp.folders(), **notes_state())
+    return out
+
+
+def leave_room(cid: str):
+    """Before a conversation is deleted: take its member offline and out of the room (best effort)."""
+    ag = ((sp.load_conv(cid) if sp._valid_id(cid) else None) or {}).get("agent") or {}
+    if ag.get("room") and ag.get("name"):
+        for step in (lambda: room_link.set_online(ag["name"], ag["id"], False), lambda: room_link.move_out(ag["name"], ag["id"])):
+            try:
+                step()
+            except Exception:
+                pass
+
+
+def agents_state() -> dict:
+    return {"accounts": [a for a in account_list() if a["ok"]], "room": room_bridge.room()}
 
 
 # ---- actions ----
@@ -363,10 +759,14 @@ def run_actions(actions: list) -> tuple[list[str], bool, list[dict]]:
     return lines, asked, shows
 
 
-def chat(text: str, backend: str, selected=()) -> dict:
+def chat(text: str, backend: str, selected=(), model=None) -> dict:
     talk = load_talk()
+    if (talk.get("agent") or {}).get("room"):
+        raise ValueError("this conversation is in the room: talk to it there")
     talk["backend"] = backend_name(backend)
     backend = talk["backend"]
+    if model is not None:
+        talk["model"] = str(model)
     new = []
 
     def add(m):
@@ -379,7 +779,7 @@ def chat(text: str, backend: str, selected=()) -> dict:
         talk["title"] = sp.title_from(text)
     try:
         for rnd in range(MAX_EXTRA_ROUNDS + 1):
-            d, raw = get_reply(backend, talk["messages"])
+            d, raw = get_reply(backend, talk["messages"], talk.get("model") or "")
             add({"role": "assistant", "text": d["reply"], "raw": raw})
             lines, asked, shows = run_actions(d["actions"])
             for sh in shows:
@@ -404,6 +804,7 @@ def notes_state() -> dict:
 def state() -> dict:
     t = load_talk()
     return {**notes_state(), "id": t["id"], "title": t["title"], "messages": t["messages"], "backend": t["backend"],
+            "model": t["model"], "agent": public_agent(t.get("agent")),
             "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "talks": sp.list_convs()}
 
 
@@ -446,6 +847,14 @@ class H(BaseHTTPRequestHandler):
             self._json({"text": n["notes"], "blocked": n["blocked"]})
         elif u.path == "/api/talks":
             self._json(convs_state())
+        elif u.path == "/api/agents":
+            self._json(agents_state())
+        elif u.path == "/api/talks/poll":
+            q = parse_qs(u.query)
+            try:
+                self._json(poll(q.get("id", [""])[0], int(q.get("n", ["0"])[0] or 0)))
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
         elif u.path == "/api/audio":
             self.audio(parse_qs(u.query).get("n", [""])[0])
         else:
@@ -500,7 +909,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if p == "/api/chat":
                 with LOCK:
-                    self._json(chat(str(b.get("text") or ""), b.get("backend") or "claude", b.get("selected") or []))
+                    self._json(chat(str(b.get("text") or ""), b.get("backend") or "", b.get("selected") or [],
+                                    b.get("model")))
             elif p in ("/api/new", "/api/talks/new"):
                 with LOCK:
                     sp.new_conv()
@@ -515,8 +925,26 @@ class H(BaseHTTPRequestHandler):
                 self._json({**convs_state(), "title": load_talk()["title"]})
             elif p == "/api/talks/delete":
                 with LOCK:
+                    leave_room(str(b.get("id") or ""))
                     sp.delete_conv(str(b.get("id") or ""))
                 self._json(state())
+            elif p == "/api/talks/to-room":
+                c = to_room(str(b.get("id") or ""), str(b.get("name") or ""), str(b.get("backend") or ""), b.get("model"))
+                self._json({**convs_state(), "id": c["id"], "agent": public_agent(c.get("agent"))})
+            elif p == "/api/talks/online":
+                c = set_online(str(b.get("id") or ""), bool(b.get("on")))
+                self._json({"agent": public_agent(c.get("agent"))})
+            elif p == "/api/talks/account":
+                with LOCK:
+                    c = change_account(str(b.get("id") or ""), str(b.get("backend") or ""), b.get("model"))
+                    if c["id"] != str(b.get("id") or ""):
+                        sp.switch_conv(c["id"])
+                self._json(state() if c["id"] != str(b.get("id") or "") else
+                           {"id": c["id"], "backend": c["backend"], "model": c.get("model") or "",
+                            "agent": public_agent(c.get("agent"))})
+            elif p == "/api/room/send":
+                self._json(room_send(str(b.get("id") or ""), str(b.get("text") or ""), str(b.get("name") or ""),
+                                     b.get("selected") or []))
             elif p == "/api/folders/rename":
                 r = sp.rename_folder(str(b.get("old") or ""), str(b.get("new") or ""))
                 r["folders"] = sp.folders()
@@ -559,6 +987,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="samplepick-server")
     ap.add_argument("--port", type=int, default=8772)
     a = ap.parse_args(argv)
+    room_bridge.PORT = a.port
     s = make_server(a.port)
     print(f"samplepick: http://127.0.0.1:{a.port}/")
     try:

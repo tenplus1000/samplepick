@@ -1,0 +1,185 @@
+"""A conversation called into the room: real session, member file, account / vendor rules, replies."""
+import json
+
+import pytest
+
+import room_link
+import samplepick as sp
+import server
+
+
+class FakeRoom:
+    """The rooms server and the room command, in memory."""
+
+    def __init__(self):
+        self.members = {}   # session -> {name, kind, off}
+        self.posts = []     # (seq, from_name, text)
+        self.seq = 10
+        self.calls = []
+
+    def room(self):
+        return {"id": "R1", "name": "test room",
+                "members": [{"name": m["name"], "kind": m["kind"], "online": True, "off": m["off"], "session": s}
+                            for s, m in self.members.items()]}
+
+    def send(self, name, text):
+        self.seq += 1
+        self.posts.append((self.seq, "user", f"@{name} {text}"))
+        return self.seq
+
+    def say(self, who, text):
+        self.seq += 1
+        self.posts.append((self.seq, who, text))
+
+    def replies(self, name, since):
+        return [{"seq": s, "at": 0, "text": t} for s, f, t in self.posts if f == name and s > since]
+
+    def room_cmd(self, *args, sid):
+        self.calls.append((args, sid))
+        if args[0] == "join":
+            self.members[sid] = {"name": args[args.index("--name") + 1], "kind": args[args.index("--kind") + 1], "off": False}
+        elif args[0] in ("on", "off"):
+            self.members[sid]["off"] = args[0] == "off"
+        elif args[0] == "move":
+            self.members.pop(sid, None)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "DATA", tmp_path / "data")
+    monkeypatch.setattr(sp, "ROOT", tmp_path / "picks")
+    monkeypatch.setattr(room_link, "STATE", tmp_path / "state")
+    c1, c2, x1, x2 = (tmp_path / n for n in ("c1", "c2", "x1", "x2"))
+    for d in (c1, c2, x1, x2):
+        d.mkdir()
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", f"c1={c1}:c2={c2}")
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", f"x1={x1}:x2={x2}")
+    fake = FakeRoom()
+    monkeypatch.setattr(server.room_bridge, "room", fake.room)
+    monkeypatch.setattr(server.room_bridge, "room_id", lambda: "R1")
+    monkeypatch.setattr(server.room_bridge, "send", fake.send)
+    monkeypatch.setattr(server.room_bridge, "replies", fake.replies)
+    monkeypatch.setattr(server.room_bridge, "_call", lambda *a, **k: [{"seq": fake.seq}])
+    monkeypatch.setattr(room_link, "_room", fake.room_cmd)
+    turns = []
+
+    def turn(ag, text, new=False):
+        turns.append((dict(ag), text, new))
+        if new and ag["vendor"] == "codex":
+            ag["id"] = "thread-1"
+        if new and ag["vendor"] == "claude":   # claude writes its record under the login folder
+            home = server.account(ag["account"])["home"]
+            (home / "projects" / "-repo").mkdir(parents=True, exist_ok=True)
+            (home / "projects" / "-repo" / f"{ag['id']}.jsonl").write_text("{}\n")
+        return "ready"
+    monkeypatch.setattr(server, "session_turn", turn)
+    monkeypatch.setattr(server, "RUNNER", lambda b, p: '{"reply":"ok","actions":[]}')
+    return {"fake": fake, "turns": turns, "c1": c1, "c2": c2, "tmp": tmp_path}
+
+
+def test_cli_pinned_to_its_conversation(env, monkeypatch, capsys):
+    a = sp.new_conv()
+    b = sp.new_conv()   # the page now shows b
+    a["items"] = [{"n": 71, "path": "/x/a.wav", "file": "/x/a.wav", "name": "a", "slot": "", "question": "", "score": 1}]
+    sp.save_conv(a)
+    monkeypatch.setenv("SAMPLEPICK_TALK", a["id"])
+    assert sp.main(["list"]) == 0
+    assert json.loads(capsys.readouterr().out)["items"][0]["n"] == 71
+    assert sp.main(["notes", "--set", "likes warm keys"]) == 0
+    capsys.readouterr()
+    assert (sp.DATA / "current.txt").read_text() == b["id"]           # the page's choice is untouched
+    assert sp.load_conv(a["id"])["messages"][-1]["role"] == "note"   # the page sees what it did
+    assert sp.load_conv(b["id"])["messages"] == []
+    monkeypatch.setenv("SAMPLEPICK_TALK", "nope")
+    assert sp.main(["list"]) == 1
+
+
+def test_call_to_room_opens_a_session_and_joins(env):
+    c = sp.new_conv()
+    server.chat("a warm piano loop", "c2", model="haiku")
+    c = server.to_room(c["id"], "piano")
+    ag = c["agent"]
+    seeded = env["turns"][0]
+    assert seeded[2] is True and seeded[0]["account"] == "c2" and seeded[0]["model"] == "haiku"
+    assert "SAMPLEPICK_TALK=" + c["id"] in seeded[1] and "a warm piano loop" in seeded[1]
+    assert "SAMPLEPICK_DATA=" in seeded[1] and "SAMPLEPICK_ROOT=" in seeded[1]
+    member = json.loads((env["tmp"] / "state" / "claude-members" / f"{ag['id']}.json").read_text())
+    assert member["home"] == str(env["c2"]) and member["model"] == "haiku" and member["started"] is True
+    assert member["cwd"] == str(server.config.HERE)
+    assert env["fake"].members[ag["id"]] == {"name": "piano", "kind": "claude", "off": False}
+    assert server.public_agent(ag) == {"vendor": "claude", "account": "c2", "model": "haiku", "room": "R1",
+                                       "name": "piano", "on": True}
+    with pytest.raises(ValueError, match="stateless|room"):
+        server.chat("more", "c2")
+    with pytest.raises(ValueError, match="already"):
+        server.to_room(c["id"], "piano")
+
+
+def test_codex_member_file(env):
+    c = sp.new_conv()
+    c = server.to_room(c["id"], "drums", "x2", "gpt-x")
+    assert c["agent"]["id"] == "thread-1"
+    member = json.loads((env["tmp"] / "state" / "codex-members" / "thread-1.json").read_text())
+    assert member == {"account": "x2", "home": str(env["tmp"] / "x2"), "model": "gpt-x", "effort": None}
+
+
+def test_vendor_locked_while_online_then_moves_out_into_a_new_conversation(env):
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "sonnet")
+    with pytest.raises(ValueError, match="offline"):
+        server.change_account(c["id"], "x1")
+    server.set_online(c["id"], False)
+    fresh = server.change_account(c["id"], "x1", "gpt-x")
+    assert fresh["id"] != c["id"] and fresh["backend"] == "x1" and fresh["messages"] == []
+    old = sp.load_conv(c["id"])
+    assert old["agent"]["room"] == "" and c["agent"]["id"] not in env["fake"].members
+    assert ("move", "keys", "none") in [x[0] for x in env["fake"].calls]
+
+
+def test_same_vendor_account_switch_moves_the_record(env):
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "")
+    sid = c["agent"]["id"]
+    same = server.change_account(c["id"], "c2")
+    assert same["id"] == c["id"] and same["agent"]["account"] == "c2"
+    assert (env["c2"] / "projects" / "-repo" / f"{sid}.jsonl").is_file()
+    member = json.loads((env["tmp"] / "state" / "claude-members" / f"{sid}.json").read_text())
+    assert member["home"] == str(env["c2"])
+    import pytest as _p
+    mp = _p.MonkeyPatch()
+    mp.setattr(room_link, "running", lambda v, s: True)   # the room is running a turn of it
+    try:
+        with pytest.raises(room_link.RoomError, match="answering"):
+            server.change_account(c["id"], "c1")
+    finally:
+        mp.undo()
+
+
+def test_room_replies_come_into_the_conversation(env):
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "")
+    r = server.room_send(c["id"], "darker please", selected=[3])
+    assert r["messages"][0]["to"] == "keys"
+    sent = env["fake"].posts[-1][2]
+    assert sent.startswith("@keys ") and "darker please" in sent and "[ticked: 3]" in sent
+    env["fake"].say("keys", "@user asked for darker keys, 1 and 2 are the best")
+    n = len(sp.load_conv(c["id"])["messages"]) - 1
+    got = server.poll(c["id"], n)
+    assert got["messages"][-1] == {"role": "assistant", "from": "keys", "seq": env["fake"].seq,
+                                   "text": "asked for darker keys, 1 and 2 are the best"}
+    assert server.poll(c["id"], got["count"])["messages"] == []   # not twice
+
+
+def test_another_member_gets_the_binding(env):
+    c = sp.new_conv()
+    server.room_send(c["id"], "find me a bass", name="helper")
+    sent = env["fake"].posts[-1][2]
+    assert sent.startswith("@helper ") and c["id"] in sent and "guide-" in sent
+    env["fake"].say("helper", "on it")
+    got = server.poll(c["id"], 0)
+    assert got["messages"][-1]["from"] == "helper" and got["waiting"] == []
+
+
+def test_moved_out_elsewhere_goes_back_to_not_in_room(env):
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "")
+    env["fake"].members.clear()   # someone ran `room move keys none`
+    got = server.poll(c["id"], 0)
+    assert got["agent"]["room"] == "" and sp.load_conv(c["id"])["agent"]["room"] == ""
+    assert sp.list_convs()[0]["room"] == ""

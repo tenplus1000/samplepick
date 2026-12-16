@@ -270,6 +270,16 @@
 
   /* ── this page's own small parts (only the tokens above) ── */
   .bar button.on { color:var(--cyan); }
+  .accts { display:inline-flex; gap:.4rem; flex-wrap:wrap; }
+  .room-chip { display:inline-flex; align-items:center; gap:.35rem; font-size:.72rem; color:var(--green);
+               border:1px solid var(--green-dim); border-radius:var(--r-pill); padding:.1rem .2rem .1rem .6rem; white-space:nowrap; }
+  .room-chip.off { color:var(--amber); border-color:rgba(255,180,84,.35); }
+  #room-btn.on { color:var(--green); border-color:var(--green); }
+  .usel-sec { padding:.35rem .7rem .15rem; font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); }
+  .usel-item .dot { display:inline-block; width:.5rem; height:.5rem; border-radius:50%; background:var(--faint); margin-right:.45rem; }
+  .usel-item .dot.live { background:var(--green); box-shadow:0 0 6px var(--green); }
+  .usel-item .sub { color:var(--faint); font-size:.72rem; margin-left:.4rem; }
+  .ev .from { font-size:.68rem; color:var(--green); margin-bottom:.15rem; }
   .fold-row { display:flex; align-items:center; gap:.4rem; padding:.4rem .6rem; border:1px solid var(--line);
               border-radius:var(--r); background:var(--panel); margin-bottom:.4rem; cursor:pointer; font-size:.85rem; }
   .fold-row:hover { border-color:var(--cyan); }
@@ -298,11 +308,11 @@
   <div class="bar">
     <span class="who">Sample Pick</span>
     <span class="where" id="where"></span>
+    <span class="room-chip" id="room-chip" hidden><span id="room-chip-t"></span><button id="room-on" class="mini" type="button"></button></span>
     <span class="sp"></span>
-    <button id="bClaude" type="button" data-be="claude">claude 1</button>
-    <button id="bClaudeAlt" type="button" data-be="claude-alt">claude 2</button>
-    <button id="bCodex" type="button" data-be="codex">codex 1</button>
-    <button id="bCodexAlt" type="button" data-be="codex-alt">codex 2</button>
+    <span class="accts" id="accts"></span>
+    <button id="model-btn" class="usel-btn" type="button" title="Model">— ▾</button>
+    <button id="room-btn" type="button" title="Talk to a member of the room" hidden>Room ▾</button>
     <button id="conv-btn" type="button" title="Switch or start a conversation">Chats ▾</button>
     <button id="open-right" class="mobile-open" type="button">Folders / notes</button>
   </div>
@@ -411,7 +421,10 @@ if (zh) {
     "Notes": "筆記",
     "It changed the notes, click to load them": "它改了筆記，點這裡載入",
     "It reads these notes before every pick: your preferences, packs you do not want, the tempos you use... (it also writes here itself)": "它每次挑之前都會讀這份筆記：你的偏好、不要的包、常用的速度…（它也會自己寫進來）",
-    "Never pick": "不再挑"
+    "Never pick": "不再挑",
+    "Model": "模型",
+    "Talk to a member of the room": "跟房間成員講話",
+    "Room ▾": "房間成員 ▾"
   };
   document.querySelectorAll("title, #app-shell *").forEach(function (el) {
     el.childNodes.forEach(function (node) {
@@ -423,7 +436,8 @@ if (zh) {
     });
   });
 }
-var BACKEND = "claude", ITEMS = {}, FOLDERS = [], SELECTED = [], BUSY = false, CARD_SEQ = 0;
+var BACKEND = "", MODEL = "", ACCOUNTS = [], ROOM = {}, MEMBER = "", AGENT = null, MSGCOUNT = 0, WAITING = [], POLL = null;
+var ITEMS = {}, FOLDERS = [], SELECTED = [], BUSY = false, CARD_SEQ = 0;
 var BLOCKED = [], NOTES_SAVED = "", NOTES_PENDING = null, NOTES_TIMER = null, NOTES_SAVING = null;
 
 // ── selection (ticked numbers): the ticks in the cards, the right column and the chips above the input stay in sync ──
@@ -618,6 +632,7 @@ function addMsg(m, box) {
     if (mm) { text = text.replace(mm[0], "").trim(); sel = mm[1]; }
     var div = mk("div", "ev player");
     div.appendChild(mk("div", "bubble", text));
+    if (m.to) { var tc = mk("div", "chips-mini"); tc.appendChild(mk("span", "chip", "→ @" + m.to)); div.appendChild(tc); }
     if (sel) {
       var cm = mk("div", "chips-mini");
       sel.split(/[,，]\s*/).forEach(function (n) { cm.appendChild(mk("span", "chip", "#" + n.trim())); });
@@ -627,6 +642,7 @@ function addMsg(m, box) {
   } else if (role === "assistant") {
     if (!text.trim()) { return; }
     var d = mk("div", "ev reply");
+    if (m.from) { d.appendChild(mk("div", "from", "@" + m.from)); }
     var b = mk("div", "bubble md"); b.innerHTML = renderMd(text);
     d.appendChild(b); box.appendChild(d);
   } else if (role === "judge") {
@@ -649,7 +665,7 @@ function addMsg(m, box) {
       else { box.appendChild(mk("div", "errline", text.replace(/^\[|\]/g, ""))); }
     }
   } else if (role === "note") {
-    box.appendChild(mk("div", "sysline", tr("It updated the notes", "它更新了筆記")));
+    box.appendChild(mk("div", "sysline", m.by === "room" ? tr("Called into the room: ", "叫進房間：") + text : tr("It updated the notes", "它更新了筆記")));
   } else if (role === "block") {
     box.appendChild(mk("div", "sysline", tr("Will not pick again: ", "以後不挑：") + (m.names || []).join(tr(", ", "、"))));
   } else if (role === "error") {
@@ -672,11 +688,152 @@ function renderAll(msgs) {
 function scrollEnd() { var c = $("chatlog"); c.scrollTop = c.scrollHeight; }
 
 function setBusy(b) { BUSY = b; $("busy").hidden = !b; $("bSend").disabled = b; if (b) { scrollEnd(); } }
-function setBackend(b) {
-  BACKEND = b;
-  document.querySelectorAll("[data-be]").forEach(function (el) {
-    var on = el.getAttribute("data-be") === b; el.classList.toggle("glow-cyan", on); el.classList.toggle("on", on);
+// ── who answers: one of the signed-in accounts (with a model), or a member of the room ──
+function acct(key) { return ACCOUNTS.filter(function (a) { return a.key === key; })[0] || null; }
+function vendorOf(key) { var a = acct(key); return a ? a.vendor : ""; }   // from the account list, not the name
+function inRoom() { return !!(AGENT && AGENT.room); }
+function modelLabel(key, id) {
+  var a = acct(key), m = a && a.models.filter(function (x) { return x.id === id; })[0];
+  return m ? m.label : (id || (a && a.default) || "—");
+}
+function renderAccounts() {
+  var box = $("accts"); box.innerHTML = "";
+  ACCOUNTS.forEach(function (a) {
+    var b = mk("button", "", a.label); b.type = "button"; b.setAttribute("data-be", a.key);
+    b.onclick = function () { pickAccount(a.key); };
+    box.appendChild(b);
   });
+  $("room-btn").hidden = !ROOM.id;
+  setBackend(BACKEND);
+}
+function setBackend(b) {
+  if (ACCOUNTS.length && !acct(b)) { b = ACCOUNTS[0].key; }
+  BACKEND = b;
+  var a = acct(b);
+  if (a && (!MODEL || !a.models.some(function (m) { return m.id === MODEL; }))) { MODEL = a.models.some(function (m) { return m.id === a.default; }) ? a.default : (a.models[0] || {}).id || ""; }
+  var live = inRoom() && AGENT.on !== false;
+  document.querySelectorAll("[data-be]").forEach(function (el) {
+    var key = el.getAttribute("data-be"), on = key === b && !MEMBER;
+    el.classList.toggle("glow-cyan", on); el.classList.toggle("on", on);
+    el.disabled = live && vendorOf(key) !== AGENT.vendor;
+    el.title = el.disabled ? tr("It is online in the room: take it offline to change the vendor", "它在房間裡上線中：先讓它下線才能換廠商")
+      : AGENT ? tr("Continue this same conversation with this account", "用這個帳號接著同一段對話")
+      : tr("Answers with this account; each message carries the whole conversation (not in the room)", "用這個帳號回；每次帶整段對話問一次（沒進房）");
+  });
+  $("model-btn").textContent = modelLabel(b, MODEL) + " ▾";
+  $("model-btn").disabled = !!MEMBER || !a || !a.models.length;
+  $("room-btn").textContent = MEMBER ? "@" + MEMBER + " ▾" : tr("Room ▾", "房間成員 ▾");
+  $("room-btn").classList.toggle("on", !!MEMBER);
+  renderRoomChip();
+}
+function renderRoomChip() {
+  var chip = $("room-chip");
+  chip.hidden = !inRoom();
+  if (!inRoom()) { return; }
+  var off = AGENT.on === false;
+  chip.classList.toggle("off", off);
+  $("room-chip-t").textContent = "@" + AGENT.name + " · " + AGENT.room + " · " + (AGENT.on == null ? "?" : off ? tr("offline", "下線") : tr("online", "上線"));
+  $("room-on").textContent = off ? tr("Bring online", "上線") : tr("Take offline", "下線");
+}
+function pickAccount(key) {
+  if (BUSY) { return toast(tr("Busy, wait a moment", "正在處理，等一下")); }
+  MEMBER = "";
+  if (!AGENT) { setBackend(key); return; }
+  var other = vendorOf(key) !== AGENT.vendor;
+  if (!other && key === BACKEND) { setBackend(key); return; }
+  var ask = !other ? Promise.resolve(true) : confirmBox(inRoom()
+      ? tr("Switching to " + key + " moves @" + AGENT.name + " out of the room and starts a new conversation (the two vendors' records do not carry over).",
+           "換到 " + key + " 會把 @" + AGENT.name + " 移出房間，並開一段新對話（兩家的對話紀錄不相通）。")
+      : tr("Switching vendor starts a new conversation (the two vendors' records do not carry over).", "換廠商會開一段新對話（兩家的對話紀錄不相通）。"),
+    tr("Switch", "換"));
+  ask.then(function (ok) {
+    if (!ok) { return; }
+    var a = acct(key);
+    api("/api/talks/account", {id: CUR, backend: key, model: other ? (a && a.default) || "" : null}).then(function (r) {
+      if (r.error) { return toast(r.error); }
+      if (r.id !== CUR) { loadConv(r); refreshTalks(); toast(tr("New conversation with ", "已用 ") + key + tr("", " 開新對話")); return; }
+      AGENT = r.agent; MODEL = r.model; setBackend(r.backend);
+      toast(tr("Now continues with ", "接下來用 ") + key + tr("", " 接著"));
+    });
+  });
+}
+$("model-btn").onclick = function () {
+  var a = acct(BACKEND);
+  if (!a || MEMBER) { return; }
+  var p = openPopupMenu($("model-btn"));
+  a.models.forEach(function (m) {
+    var it = mk("div", "usel-item" + (m.id === MODEL ? " on" : ""), m.label + (m.id === a.default ? tr(" (default)", "（預設）") : ""));
+    it.onclick = function () {
+      p.done();
+      if (!AGENT) { MODEL = m.id; setBackend(BACKEND); return; }
+      api("/api/talks/account", {id: CUR, backend: BACKEND, model: m.id}).then(function (r) {
+        if (r.error) { return toast(r.error); }
+        AGENT = r.agent; MODEL = r.model; setBackend(r.backend);
+      });
+    };
+    p.box.appendChild(it);
+  });
+};
+function loadAgents() {
+  return api("/api/agents").then(function (r) {
+    if (r.error) { return; }
+    ACCOUNTS = r.accounts || []; ROOM = r.room || {};
+    renderAccounts();
+  });
+}
+$("room-btn").onclick = function () {
+  loadAgents().then(function () {
+    var p = openPopupMenu($("room-btn"));
+    p.box.appendChild(mk("div", "usel-sec", (ROOM.id || "") + " " + (ROOM.name || "")));
+    var none = mk("div", "usel-item" + (MEMBER ? "" : " on"), inRoom() ? tr("Its own member @", "這段對話自己的成員 @") + AGENT.name : tr("(none: answer with the account)", "（不選：用帳號回）"));
+    none.onclick = function () { p.done(); MEMBER = ""; setBackend(BACKEND); };
+    p.box.appendChild(none);
+    (ROOM.members || []).forEach(function (m) {
+      if (inRoom() && m.name === AGENT.name) { return; }
+      var it = mk("div", "usel-item" + (m.name === MEMBER ? " on" : ""));
+      var dot = mk("span", "dot" + (m.online && !m.off ? " live" : "")); it.appendChild(dot);
+      it.appendChild(document.createTextNode(m.name));
+      if (m.off) { it.appendChild(mk("span", "sub", tr("offline", "下線"))); }
+      it.onclick = function () { p.done(); MEMBER = m.name; setBackend(BACKEND); };
+      p.box.appendChild(it);
+    });
+  });
+};
+$("room-on").onclick = function () {
+  if (!inRoom()) { return; }
+  var on = AGENT.on === false;
+  api("/api/talks/online", {id: CUR, on: on}).then(function (r) {
+    if (r.error) { return toast(r.error); }
+    AGENT = r.agent; setBackend(BACKEND); refreshTalks();
+  });
+};
+
+// ── messages from the room: what members said for this conversation comes in by polling ──
+function wantPoll() { return inRoom() || WAITING.length > 0; }
+function schedulePoll() {
+  clearTimeout(POLL); POLL = null;
+  if (wantPoll()) { POLL = setTimeout(pollRoom, 3000); }
+}
+function pollRoom() {
+  var id = CUR;
+  api("/api/talks/poll?id=" + encodeURIComponent(id) + "&n=" + MSGCOUNT).then(function (r) {
+    if (id !== CUR || r.error) { return; }
+    if (r.items) { setData(r); }
+    var cover = false;
+    (r.messages || []).forEach(function (m) {
+      if (m.role === "judge") { cover = true; } else if (m.role !== "result") { cover = false; }
+      if (m.role === "result" && isResult(m.text, "[results]", "〔挑選結果〕")) { m._covered = cover; }
+      addMsg(m);
+    });
+    if ((r.messages || []).length) { scrollEnd(); }
+    MSGCOUNT = r.count;
+    var was = inRoom();
+    AGENT = r.agent; WAITING = r.waiting || [];
+    if (was !== inRoom() || r.agent) { setBackend(BACKEND); }
+    if (was && !inRoom()) { toast(tr("It was moved out of the room", "它被移出房間了")); refreshTalks(); }
+    $("busy").hidden = !(BUSY || WAITING.length);
+    if (!BUSY && WAITING.length) { $("busy").textContent = tr("Sent to the room, waiting for ", "已送到房間，等 ") + WAITING.join(", ") + tr("", " 回"); }
+  }).catch(function () {}).then(schedulePoll);
 }
 function setData(r) {
   if (r.items) { ITEMS = {}; r.items.forEach(function (it) { ITEMS[it.n] = it; }); }
@@ -744,11 +901,27 @@ function send() {
   if (!text || BUSY) { return; }
   $("txt").value = "";
   var sel = SELECTED.slice();
-  addMsg({role: "user", text: text + (sel.length ? tr("[ticked: ", "〔勾選：") + sel.join(", ") + tr("]", "〕") : "")});
-  scrollEnd(); setBusy(true);
-  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, selected: sel}); }).then(function (r) {
+  var to = MEMBER || (inRoom() ? AGENT.name : "");
+  addMsg({role: "user", to: to, text: text + (sel.length ? tr("[ticked: ", "〔勾選：") + sel.join(", ") + tr("]", "〕") : "")});
+  scrollEnd();
+  if (to) {
+    saveNotes().then(function () { return api("/api/room/send", {id: CUR, name: MEMBER, text: text, selected: sel}); }).then(function (r) {
+      if (r.error) { return addMsg({role: "error", text: r.error}); }
+      MSGCOUNT += (r.messages || []).length;
+      if (r.title) { $("where").textContent = r.title; }
+      if (MEMBER && WAITING.indexOf(MEMBER) < 0) { WAITING.push(MEMBER); }
+      $("busy").textContent = tr("Sent to the room, waiting for ", "已送到房間，等 ") + to + tr("", " 回");
+      $("busy").hidden = false;
+      schedulePoll();
+    }).catch(function (e) { addMsg({role: "error", text: tr("Connection failed: ", "連線失敗：") + e.message}); });
+    return;
+  }
+  $("busy").textContent = tr("Asking the judge…", "正在出題挑選…");
+  setBusy(true);
+  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: MODEL, selected: sel}); }).then(function (r) {
     if (r.error) { addMsg({role: "error", text: r.error}); }
     else {
+      MSGCOUNT += (r.messages || []).length;
       setData(r);
       if (r.title) { $("where").textContent = r.title; }
       refreshTalks();
@@ -862,9 +1035,6 @@ $("close-right").onclick = closeDrawer; $("scrim").onclick = closeDrawer;
 
 $("bSend").onclick = send;
 $("txt").onkeydown = function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
-document.querySelectorAll("[data-be]").forEach(function (el) {
-  el.onclick = function () { setBackend(el.getAttribute("data-be")); };
-});
 // ── several conversations ──
 var CUR = null, TALKS = [];
 function showConv(s) {
@@ -874,8 +1044,12 @@ function showConv(s) {
 }
 function loadConv(s) {
   if (INLINE_AUDIO) { INLINE_AUDIO.pause(); } INLINE_BAR = null; SELECTED = [];
+  AGENT = s.agent || null; MEMBER = ""; WAITING = []; MODEL = s.model || "";
+  MSGCOUNT = (s.messages || []).length;
   setBackend(s.backend || BACKEND);
   showConv(s); setData(s); renderAll(s.messages || []);
+  $("busy").hidden = true;
+  schedulePoll();
 }
 function refreshTalks() { return api("/api/talks").then(function (r) { TALKS = r.talks || []; CUR = r.current; }); }
 function inputBox(title, initial, okLabel) {
@@ -914,43 +1088,39 @@ function confirmBox(text, okLabel) {
     document.body.appendChild(box); box.querySelector(".cb-yes").focus();
   });
 }
+function memberName(title) {
+  var n = (title || "").replace(/[\s@,，:：]+/g, "").slice(0, 24);
+  return n || "sample";
+}
+function callToRoom(t) {
+  if (!ROOM.id) { return toast(tr("This tool is not attached to a room", "這個工具沒有接上房間")); }
+  inputBox(tr("Call into room ", "叫到房間 ") + ROOM.id + tr(": member name", "：成員名稱"), memberName(t.title), tr("Call", "叫進去")).then(function (name) {
+    if (!name) { return; }
+    var cur = t.id === CUR;
+    var key = cur ? BACKEND : (t.backend || BACKEND), model = cur ? MODEL : (t.model || "");
+    toast(tr("Opening the conversation with ", "正在用 ") + key + " " + modelLabel(key, model) + tr(" and calling it in… (can take a minute)", " 開對話並叫進房間…（可能要一兩分鐘）"));
+    api("/api/talks/to-room", {id: t.id, name: name, backend: key, model: model}).then(function (r) {
+      if (r.error) { return toast(r.error); }
+      TALKS = r.talks || TALKS;
+      if (cur) {
+        AGENT = r.agent; MEMBER = "";
+        api("/api/state").then(function (s) { if (s.id === CUR) { loadConv(s); } });
+      }
+      loadAgents();
+      toast("@" + name + tr(" is in room ", " 進了房間 ") + ROOM.id);
+    });
+  });
+}
 function openConvMenu() {
   if (BUSY) { return toast(tr("Busy, wait a moment before switching", "正在處理，等一下再切換")); }
   var popup = openPopupMenu($("conv-btn"));
   if (!TALKS.length) { popup.box.appendChild(mk("div", "usel-item", tr("(no conversations yet)", "（還沒有對話）"))); }
-  TALKS.forEach(function (t) {
-    var cur = t.id === CUR;
-    var item = mk("div", "usel-item conv" + (cur ? " on" : ""));
-    item.appendChild(mk("span", "nm", t.title + (cur ? tr(" · current", " · 目前") : "")));
-    var rn = mk("button", "mini", tr("Rename", "改名")), rm = mk("button", "mini", tr("Delete", "刪除"));
-    rn.onclick = function (e) {
-      e.stopPropagation(); popup.done();
-      inputBox(tr("Rename conversation", "對話改名"), t.title, tr("Rename", "改名")).then(function (v) {
-        if (!v || v === t.title) { return; }
-        api("/api/talks/rename", {id: t.id, title: v}).then(function (r) {
-          if (r.error) { return toast(r.error); }
-          TALKS = r.talks || TALKS; if (t.id === CUR) { $("where").textContent = r.title; }
-        });
-      });
-    };
-    rm.onclick = function (e) {
-      e.stopPropagation(); popup.done();
-      confirmBox(tr("Delete conversation \"", "刪除對話「") + t.title + tr("\"? (Its messages and numbered list go with it; saved folders are not affected.)", "」？（裡面的訊息和編號清單會一起刪掉，存好的資料夾不受影響）"), tr("Delete", "刪除")).then(function (ok) {
-        if (!ok) { return; }
-        api("/api/talks/delete", {id: t.id}).then(function (r) {
-          if (r.error) { return toast(r.error); }
-          if (t.id === CUR) { loadConv(r); } else { showConv(Object.assign({}, r, {title: $("where").textContent})); }
-          toast(tr("Deleted \"", "已刪除「") + t.title + tr("\"", "」"));
-        });
-      });
-    };
-    item.appendChild(rn); item.appendChild(rm);
-    item.onclick = function () {
-      popup.done();
-      if (cur) { return; }
-      api("/api/talks/switch", {id: t.id}).then(function (r) { if (r.error) { return toast(r.error); } loadConv(r); });
-    };
-    popup.box.appendChild(item);
+  var groups = [[tr("In the room", "在房間"), TALKS.filter(function (t) { return t.room; })],
+                [tr("Not in a room", "沒進房"), TALKS.filter(function (t) { return !t.room; })]];
+  groups.forEach(function (g) {
+    if (!g[1].length) { return; }
+    if (ROOM.id || groups[0][1].length) { popup.box.appendChild(mk("div", "usel-sec", g[0])); }
+    g[1].forEach(function (t) { popup.box.appendChild(convRow(t, popup)); });
   });
   var add = mk("div", "usel-item", tr("+ New conversation", "＋ 開新對話"));
   add.style.color = "var(--green)"; add.style.fontWeight = "700";
@@ -960,10 +1130,48 @@ function openConvMenu() {
   };
   popup.box.appendChild(add);
 }
+function convRow(t, popup) {
+  var cur = t.id === CUR;
+  var item = mk("div", "usel-item conv" + (cur ? " on" : ""));
+  item.appendChild(mk("span", "nm", t.title + (t.member ? " · @" + t.member : "") + (cur ? tr(" · current", " · 目前") : "")));
+  var rn = mk("button", "mini", tr("Rename", "改名")), rm = mk("button", "mini", tr("Delete", "刪除"));
+  if (!t.room && ROOM.id) {
+    var go = mk("button", "mini", tr("Call to room", "叫到房間"));
+    go.onclick = function (e) { e.stopPropagation(); popup.done(); callToRoom(t); };
+    item.appendChild(go);
+  }
+  rn.onclick = function (e) {
+    e.stopPropagation(); popup.done();
+    inputBox(tr("Rename conversation", "對話改名"), t.title, tr("Rename", "改名")).then(function (v) {
+      if (!v || v === t.title) { return; }
+      api("/api/talks/rename", {id: t.id, title: v}).then(function (r) {
+        if (r.error) { return toast(r.error); }
+        TALKS = r.talks || TALKS; if (t.id === CUR) { $("where").textContent = r.title; }
+      });
+    });
+  };
+  rm.onclick = function (e) {
+    e.stopPropagation(); popup.done();
+    confirmBox(tr("Delete conversation \"", "刪除對話「") + t.title + tr("\"? (Its messages and numbered list go with it; saved folders are not affected.)", "」？（裡面的訊息和編號清單會一起刪掉，存好的資料夾不受影響）") + (t.room ? tr(" Its member goes offline and leaves the room.", "它在房間的成員會先下線並移出房間。") : ""), tr("Delete", "刪除")).then(function (ok) {
+      if (!ok) { return; }
+      api("/api/talks/delete", {id: t.id}).then(function (r) {
+        if (r.error) { return toast(r.error); }
+        if (t.id === CUR) { loadConv(r); } else { showConv(Object.assign({}, r, {title: $("where").textContent})); }
+        toast(tr("Deleted \"", "已刪除「") + t.title + tr("\"", "」"));
+      });
+    });
+  };
+  item.appendChild(rn); item.appendChild(rm);
+  item.onclick = function () {
+    popup.done();
+    if (cur) { return; }
+    api("/api/talks/switch", {id: t.id}).then(function (r) { if (r.error) { return toast(r.error); } loadConv(r); });
+  };
+  return item;
+}
 $("conv-btn").onclick = openConvMenu;
-api("/api/state").then(function (s) {
-  setBackend(s.backend || "claude");
-  showConv(s); setData(s); renderAll(s.messages || []);
+loadAgents().then(function () { return api("/api/state"); }).then(function (s) {
+  loadConv(s);
   if (location.hash === "#drawer") { $("app-shell").classList.add("mobile-right-open"); }
 });
 </script>

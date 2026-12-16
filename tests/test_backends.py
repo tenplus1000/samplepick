@@ -106,13 +106,13 @@ def test_claude_errors_are_chat_errors(tmp_path, monkeypatch):
         server.run_claude("x")
 
 
-def test_two_accounts_each_and_unknown_falls_back(tmp_path, monkeypatch):
-    assert set(server.RUNNERS) == {"claude", "codex", "claude-alt", "codex-alt"}
+def test_unknown_backend_falls_back_to_its_vendor(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "DATA", tmp_path / "data")
     monkeypatch.setattr(sp, "ROOT", tmp_path / "picks")
     monkeypatch.setattr(server, "RUNNER", lambda b, p: '{"reply":"ok","actions":[]}')
-    server.chat("hi", "codex-work")
-    assert server.load_talk()["backend"] == "claude"
+    server.chat("hi", "codex-work")   # a name from older settings: the first Codex account
+    assert server.load_talk()["backend"] == "codex"
+    assert server.backend_name("nonsense") == "claude"
 
 
 def test_timeout_is_a_chat_error_and_logged(tmp_path, monkeypatch):
@@ -145,25 +145,73 @@ def test_prompt_and_page_are_found():
     assert "Sample Pick" in server.config.asset("page.html").read_text()
 
 
-def test_logins_kept_separate(tmp_path, monkeypatch):
-    monkeypatch.setenv("SAMPLEPICK_CLAUDE_CONFIG_DIR", "/a")
-    monkeypatch.setenv("SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR", "/b")
-    monkeypatch.setenv("SAMPLEPICK_CODEX_HOME", "/c")
-    monkeypatch.setenv("SAMPLEPICK_ALT_CODEX_HOME", "/d")
-    assert server.claude_env()["CLAUDE_CONFIG_DIR"] == "/a"
-    assert server.claude_env(2)["CLAUDE_CONFIG_DIR"] == "/b"
-    assert str(server.codex_home()) == "/c"
-    assert str(server.codex_home(2)) == "/d"
-    monkeypatch.setattr(server, "run_claude", lambda p, a: ("claude", a))
-    monkeypatch.setattr(server, "run_codex", lambda p, a: ("codex", a))
-    assert server.RUNNERS["claude-alt"]("test") == ("claude", 2)
-    assert server.RUNNERS["codex-alt"]("test") == ("codex", 2)
+def test_accounts_come_from_the_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", "main=/a:team=/b")
+    (tmp_path / "settings.json").write_text(json.dumps({"codex_homes": {"work": "/c", "home": "/d"}}))
+    assert server.claude_env()["CLAUDE_CONFIG_DIR"] == "/a"   # the first one is the default
+    assert server.claude_env("team")["CLAUDE_CONFIG_DIR"] == "/b"
+    assert str(server.codex_home()) == "/c" and str(server.codex_home("home")) == "/d"
+    assert server.vendor_of("home") == "codex" and server.vendor_of("team") == "claude"
+    seen = []
+    monkeypatch.setattr(server, "run_claude", lambda p, k, m: seen.append(("claude", k, m)) or "x")
+    monkeypatch.setattr(server, "run_codex", lambda p, k, m: seen.append(("codex", k, m)) or "x")
+    monkeypatch.setattr(server, "log_call", lambda *a: None)
+    server.call_model("team", "test", "haiku")
+    server.call_model("home", "test")
+    assert seen == [("claude", "team", "haiku"), ("codex", "home", "")]
 
 
-def test_legacy_login_from_settings(tmp_path):
+def test_older_settings_still_work(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({
         "alt_codex_home": "/second", "backend_aliases": {"old": "codex-alt"}}))
+    assert server.homes() == ({"claude": ""}, {"codex": "", "codex-alt": "/second"})
     assert server.backend_name("old") == "codex-alt"
-    assert str(server.codex_home(2)) == "/second"
-    with pytest.raises(server.ChatError, match="SAMPLEPICK_ALT_CLAUDE_CONFIG_DIR"):
-        server.claude_env(2)
+    assert server.backend_name("codex-alt") == "codex-alt"
+    assert str(server.codex_home("codex-alt")) == "/second"
+    with pytest.raises(server.ChatError, match="no such account"):
+        server.claude_env("claude-alt")
+
+
+def test_model_reaches_the_command(tmp_path, monkeypatch):
+    node, codex = fake_node(tmp_path)
+    monkeypatch.setattr(server.shutil, "which", lambda n: "/usr/bin/" + n)
+    cmd = server.codex_command(str(codex), tmp_path, "gpt-x")
+    assert cmd[-2:] == ["-m", "gpt-x"]
+    monkeypatch.setattr(server, "AGENT_CWD", tmp_path / "agent")
+    seen = {}
+
+    class R:
+        returncode = 0
+        stdout = json.dumps({"result": "answer"})
+        stderr = ""
+    monkeypatch.setattr(server.subprocess, "run", lambda argv, **k: seen.update(argv=argv) or R)
+    server.run_claude("prompt", "claude", "sonnet")
+    assert seen["argv"][-2:] == ["--model", "sonnet"]
+
+
+def test_accounts_shown_are_the_signed_in_ones(tmp_path, monkeypatch):
+    c1, c2, x1 = tmp_path / "c1", tmp_path / "c2", tmp_path / "x1"
+    for d in (c1, c2, x1):
+        d.mkdir()
+    (c1 / ".credentials.json").write_text("{}")
+    (x1 / "auth.json").write_text("{}")
+    (x1 / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "b", "display_name": "B", "visibility": "list", "priority": 2},
+        {"slug": "hidden", "visibility": "hide", "priority": 0},
+        {"slug": "a", "display_name": "A", "visibility": "list", "priority": 1}]}))
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", f"main={c1}:team2={c2}")   # team2 set but not signed in
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", f"work1={x1}")
+    monkeypatch.setattr(server.accounts.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(server.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(server.room_bridge, "room", lambda: {})
+    got = server.agents_state()["accounts"]
+    assert [a["key"] for a in got] == ["main", "work1"]
+    assert [m["id"] for m in got[1]["models"]] == ["a", "b"] and got[1]["label"] == "work 1"
+    assert [m["id"] for m in got[0]["models"]] == ["opus", "sonnet", "haiku", "fable"]
+
+
+def test_accounts_file_matches_highflowlab():
+    other = server.config.HERE.parent / "highflowlab" / "tools" / "accounts.py"
+    if not other.is_file():
+        pytest.skip("no highflowlab checkout next to this one")
+    assert other.read_text() == (server.config.HERE / "accounts.py").read_text()
