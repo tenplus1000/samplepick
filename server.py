@@ -32,7 +32,8 @@ PROMPT = config.asset("prompt.md")
 TIMEOUT = 180
 MAX_EXTRA_ROUNDS = 3  # look -> ask -> reply is common
 LOCK = __import__("threading").Lock()
-ROOM_LOCK = __import__("threading").Lock()   # sending to and polling the room: not held during a model call
+ROOM_LOCK = __import__("threading").Lock()   # short reads and writes of a conversation's messages: never held
+                                             # during a model call
 
 
 class ChatError(Exception):
@@ -53,15 +54,19 @@ def load_talk() -> dict:
             "agent": c.get("agent")}
 
 
-def save_talk(d: dict):
-    """Write messages/backend back into the conversation; its numbered list is only ever changed by samplepick."""
-    c = sp.load_conv(d["id"])
-    if c is None:
-        return
-    c["messages"], c["backend"], c["model"] = d["messages"], d["backend"], d.get("model") or ""
-    if d.get("title") is not None:
-        c["title"] = d["title"]
-    sp.save_conv(c)
+def save_talk(d: dict, new: list):
+    """Add the new messages to the conversation as it is now and write backend/model/title back (room replies
+    may have come in meanwhile, so the messages are appended, not overwritten); its numbered list is only ever
+    changed by samplepick."""
+    with ROOM_LOCK:
+        c = sp.load_conv(d["id"])
+        if c is None:
+            return
+        c["messages"].extend(new)
+        c["backend"], c["model"] = d["backend"], d.get("model") or ""
+        if d.get("title") is not None:
+            c["title"] = d["title"]
+        sp.save_conv(c)
 
 
 def convs_state() -> dict:
@@ -543,8 +548,7 @@ def to_room(cid: str, name: str, key: str = "", model=None) -> dict:
         ag = seed(c, key, model)
     else:
         if ag["account"] != key:
-            room_link.set_account(ag["vendor"], ag["id"], room_link.account_name(ag["vendor"], account(key)["home"], key),
-                                  account(ag["account"])["home"], account(key)["home"])
+            room_link.set_account(ag["vendor"], ag["id"], account(ag["account"])["home"], account(key)["home"])
             ag["account"] = key
         ag["model"] = model
         catch_up(c, ag)
@@ -553,8 +557,8 @@ def to_room(cid: str, name: str, key: str = "", model=None) -> dict:
                          f"{account(ag['account'])['home']}, so the room could not resume it. It was not added to the "
                          "room and the page conversation is unchanged. Check that this account can write its folder.")
     acct = account(ag["account"])
-    room_link.adopt(ag["vendor"], ag["id"], name, r["id"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
-                    acct["home"], ag["cwd"], ag.get("model") or "")
+    room_link.adopt(ag["vendor"], ag["id"], r["id"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
+                    name, ag["cwd"], ag.get("model") or "")
     c = sp.load_conv(cid) or c   # it may have changed while the session was opened
     ag.update(room=r["id"], name=name)
     c["agent"], c["backend"], c["model"] = ag, ag["account"], ag.get("model") or ""
@@ -613,13 +617,19 @@ def change_account(cid: str, key: str, model=None) -> dict:
         fresh["backend"], fresh["model"] = key, "" if model is None else str(model)
         sp.save_conv(fresh)
         return fresh
+    old = (ag["account"], ag.get("model") or "")
     if key != ag["account"]:
-        room_link.set_account(ag["vendor"], ag["id"], room_link.account_name(ag["vendor"], account(key)["home"], key),
-                              account(ag["account"])["home"], account(key)["home"])
+        room_link.set_account(ag["vendor"], ag["id"], account(ag["account"])["home"], account(key)["home"])
         ag["account"] = key
-    if model is not None and str(model) != (ag.get("model") or ""):
+    if model is not None:
         ag["model"] = str(model)
-        room_link.set_model(ag["vendor"], ag["id"], ag["model"])
+    if pub.get("room") and (ag["account"], ag.get("model") or "") != old:
+        # a member: adopt it again with the new account or model (the next turn resumes with them)
+        acct = account(ag["account"])
+        room_link.adopt(ag["vendor"], ag["id"], ag["room"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
+                        model=ag.get("model") or "")
+        if pub.get("on") is False:   # adopting marks it online; it stays off as it was
+            room_link.set_online(ag["name"], ag["id"], False)
     c["backend"], c["model"] = ag["account"], ag.get("model") or ""
     sp.save_conv(c)
     return c
@@ -643,7 +653,7 @@ def room_send(cid: str, text: str, name: str = "", selected=()) -> dict:
     if not own:
         body += (f"\n\nThis is about the Sample Pick conversation {c['id']} (\"{c['title']}\"). How to work on it with "
                  f"the samplepick command: read {guide_file(c)}. Answer in the room.")
-    seq = room_bridge.send(name, body)
+    seq = room_bridge.send(name, body, via=_tr("Sample Pick page", "挑 sample 頁面"))
     user = {"role": "user", "text": text + (f"[ticked: {', '.join(map(str, sel))}]" if sel else ""), "to": name}
     c = sp.load_conv(cid) or c
     c["messages"].append(user)
@@ -836,7 +846,9 @@ def chat(text: str, backend: str, selected=(), model=None) -> dict:
         add({"role": "error", "text": str(e)})
     except Exception as e:
         add({"role": "error", "text": f"Error: {e}"})
-    save_talk(talk)
+    # appended in one go after the model call: the page counts messages by position, and a room reply that came
+    # in meanwhile (already shown by its poll) stays before them
+    save_talk(talk, new)
     return {"messages": new, "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "id": talk["id"], "title": talk["title"],
             **notes_state()}
 

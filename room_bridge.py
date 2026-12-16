@@ -78,12 +78,13 @@ def room() -> dict:
                         for m in r.get("members", [])]}
 
 
-def send(name: str, text: str) -> int:
-    """Post as the user, @-ing `name`; returns the post's seq."""
+def send(name: str, text: str, via: str = "") -> int:
+    """Post as the user, @-ing `name`; returns the post's seq. via: what the room shows it was sent through
+    ("<user> (via …)"), so a message relayed by this tool is not taken for one the user typed in the room."""
     rid = room_id()
     if not rid:
         raise RuntimeError("this tool is not attached to a room")
-    out = _call("POST", f"/api/rooms/{rid}/post", text=f"@{name} {text}")
+    out = _call("POST", f"/api/rooms/{rid}/post", text=f"@{name} {text}", **({"via": via} if via else {}))
     return int(out.get("seq") or 0)
 
 

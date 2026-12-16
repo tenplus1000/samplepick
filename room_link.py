@@ -1,14 +1,12 @@
 """Make an existing CLI conversation a member of a room, and change its account, model or presence.
 
-This follows how the agent-rooms server wakes background members today (its rooms/dispatch.py): a
-member file under ~/.local/state/agent-rooms/{claude,codex}-members/<id>.json says which login, folder
-and model to resume the conversation with, and `room join` puts the conversation in the room. The member
-file is the rooms server's own internal format, so everything that touches it lives in this module; when
-the rooms server gets a proper command for it, only this file changes.
+`room adopt` (run as the user) registers the conversation as a background member: which login, folder and
+model the rooms server resumes it with; it joins the room and is marked online. Running it again changes
+the account or model. The one piece of the rooms server's internal state still read here is the pid file
+of a running Claude turn (running()).
 
 Settings: rooms_dir (SAMPLEPICK_ROOMS_DIR), default ~/agent-rooms.
 """
-import json
 import os
 import shutil
 import signal
@@ -49,25 +47,6 @@ def account_name(vendor: str, home: Path, fallback: str) -> str:
         if path and os.path.realpath(os.path.expanduser(path)) == want:
             return name or os.path.basename(path)
     return fallback
-
-
-def _member_file(vendor: str, sid: str) -> Path:
-    return STATE / f"{vendor}-members" / f"{sid}.json"
-
-
-def _read(vendor: str, sid: str) -> dict:
-    try:
-        return json.loads(_member_file(vendor, sid).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def _write(vendor: str, sid: str, data: dict):
-    f = _member_file(vendor, sid)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
 
 
 def _room(*args: str, sid: str = ""):
@@ -119,23 +98,18 @@ def close_windows(sid: str) -> int:
     return n
 
 
-def adopt(vendor: str, sid: str, name: str, room: str, account: str, home: Path, cwd: str, model: str = ""):
-    """Register the conversation as a background member and put it in the room."""
-    if vendor == "claude":
-        data = {"account": account, "home": str(home), "cwd": cwd, "model": model or None, "effort": None,
-                "mode": "auto", "started": True}
-    else:
-        data = {"account": account, "home": str(home), "model": model or None, "effort": None}
-    _write(vendor, sid, data)
-    _room("join", room, "--kind", vendor, "--name", name, sid=sid)
-    # online right away, also when it comes back still marked off from last time. A Codex member without a
-    # window is woken only once someone else marks it online (then the rooms server records it as a
-    # background member; the member marking itself does not count); Claude marks itself
-    set_online(name, sid, True, room if vendor == "codex" else "")
+def adopt(vendor: str, sid: str, room: str, account: str, name: str = "", cwd: str = "", model: str = ""):
+    """Make the conversation a background member of the room and mark it online (`room adopt`, as the user).
+    Run again on a member to change its account or model; the rooms server copies a Claude conversation to
+    the new login and refuses while it is answering."""
+    _room("adopt", sid, "--room", room, "--account", account,
+          *(["--name", name] if name else []), *(["--model", model] if model else []),
+          *(["--cwd", cwd, "--permission-mode", "auto"] if vendor == "claude" and cwd else []))
 
 
-def set_account(vendor: str, sid: str, account: str, old_home: Path, new_home: Path):
-    """Move the conversation to another login of the same vendor; the next turn resumes there."""
+def set_account(vendor: str, sid: str, old_home: Path, new_home: Path):
+    """Move the conversation to another login of the same vendor (close windows holding it, copy a Claude
+    conversation file); a member in a room is then adopted again with the new account."""
     if running(vendor, sid):
         raise RoomError("it is answering in the room right now; switch the account after that turn ends")
     close_windows(sid)
@@ -153,17 +127,6 @@ def set_account(vendor: str, sid: str, account: str, old_home: Path, new_home: P
             extra = f.parent / sid  # tool outputs kept beside it
             if extra.is_dir():
                 shutil.copytree(extra, dest / sid, dirs_exist_ok=True)
-    data = _read(vendor, sid)
-    if data:
-        data.update(account=account, home=str(new_home))
-        _write(vendor, sid, data)
-
-
-def set_model(vendor: str, sid: str, model: str):
-    data = _read(vendor, sid)
-    if data:
-        data["model"] = model or None
-        _write(vendor, sid, data)
 
 
 def set_online(name: str, sid: str, on: bool, room: str = ""):

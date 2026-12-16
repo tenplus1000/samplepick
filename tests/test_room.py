@@ -17,13 +17,15 @@ class FakeRoom:
         self.seq = 10
         self.calls = []
         self.left = {}      # session -> off mark of members moved out
+        self.adopted = {}   # session -> what `room adopt` was told: room, account, model, cwd
 
     def room(self):
         return {"id": "R1", "name": "test room",
                 "members": [{"name": m["name"], "kind": m["kind"], "online": True, "off": m["off"], "session": s}
                             for s, m in self.members.items()]}
 
-    def send(self, name, text):
+    def send(self, name, text, via=""):
+        self.via = via
         self.seq += 1
         self.posts.append((self.seq, "user", f"@{name} {text}"))
         return self.seq
@@ -37,6 +39,15 @@ class FakeRoom:
 
     def room_cmd(self, *args, sid=""):
         self.calls.append((args, sid))
+        if args[0] == "adopt":   # as the user; the target conversation comes right after the command
+            target, opt = args[1], dict(zip(args[2::2], args[3::2]))
+            old = self.members.get(target) or {"name": None, "off": self.left.pop(target, False)}
+            self.members[target] = {"name": opt.get("--name") or old["name"],
+                                    "kind": "claude" if "--permission-mode" in opt else "codex", "off": False}
+            self.adopted[target] = {**self.adopted.get(target, {}), "room": opt["--room"], "account": opt["--account"],
+                                    **({"model": opt["--model"]} if "--model" in opt else {}),
+                                    **({"cwd": opt["--cwd"]} if "--cwd" in opt else {})}
+            return
         if not sid:   # as the user: find the member by name
             sid = next(s for s, m in self.members.items() if m["name"] == args[1])
         if args[0] == "join":
@@ -115,9 +126,8 @@ def test_call_to_room_opens_a_session_and_joins(env):
     assert seeded[2] is True and seeded[0]["account"] == "c2" and seeded[0]["model"] == "haiku"
     assert "SAMPLEPICK_TALK=" + c["id"] in seeded[1] and "a warm piano loop" in seeded[1]
     assert "SAMPLEPICK_DATA=" in seeded[1] and "SAMPLEPICK_ROOT=" in seeded[1]
-    member = json.loads((env["tmp"] / "state" / "claude-members" / f"{ag['id']}.json").read_text())
-    assert member["home"] == str(env["c2"]) and member["model"] == "haiku" and member["started"] is True
-    assert member["cwd"] == str(server.config.HERE)
+    assert env["fake"].adopted[ag["id"]] == {"room": "R1", "account": "c2", "model": "haiku",
+                                             "cwd": str(server.config.HERE)}
     assert env["fake"].members[ag["id"]] == {"name": "piano", "kind": "claude", "off": False}
     assert server.public_agent(ag) == {"vendor": "claude", "account": "c2", "model": "haiku", "room": "R1",
                                        "name": "piano", "on": True}
@@ -138,9 +148,8 @@ def test_codex_member_file(env):
     c = sp.new_conv()
     c = server.to_room(c["id"], "drums", "x2", "gpt-x")
     assert c["agent"]["id"] == "thread-1"
-    member = json.loads((env["tmp"] / "state" / "codex-members" / "thread-1.json").read_text())
-    assert member == {"account": "x2", "home": str(env["tmp"] / "x2"), "model": "gpt-x", "effort": None}
-    assert (("on", "drums", "--room", "R1"), "") in env["fake"].calls   # marked online by the user
+    assert env["fake"].adopted["thread-1"] == {"room": "R1", "account": "x2", "model": "gpt-x"}
+    assert env["fake"].members["thread-1"] == {"name": "drums", "kind": "codex", "off": False}
 
 
 def test_codex_without_saved_session_is_not_registered(env):
@@ -215,8 +224,7 @@ def test_same_vendor_account_switch_moves_the_record(env):
     same = server.change_account(c["id"], "c2")
     assert same["id"] == c["id"] and same["agent"]["account"] == "c2"
     assert (env["c2"] / "projects" / "-repo" / f"{sid}.jsonl").is_file()
-    member = json.loads((env["tmp"] / "state" / "claude-members" / f"{sid}.json").read_text())
-    assert member["home"] == str(env["c2"])
+    assert env["fake"].adopted[sid]["account"] == "c2"   # adopted again with the new account
     import pytest as _p
     mp = _p.MonkeyPatch()
     mp.setattr(room_link, "running", lambda v, s: True)   # the room is running a turn of it
@@ -264,6 +272,21 @@ def test_two_messages_to_another_member_bring_each_reply_once(env):
     got = server.poll(c["id"], 0)
     assert [m["text"] for m in got["messages"] if m.get("from")] == ["bass: 1 and 2", "kick: 5"]
     assert got["waiting"] == [] and server.poll(c["id"], got["count"])["messages"] == []
+
+
+def test_a_room_reply_during_a_page_chat_is_kept(env, monkeypatch):
+    c = sp.new_conv()
+    server.room_send(c["id"], "find me a bass", name="helper")
+
+    def slow_model(backend, prompt):   # the member answers while the page's model is still thinking
+        env["fake"].say("helper", "bass: 1 and 2")
+        server.poll(c["id"], 0)
+        return '{"reply":"ok","actions":[]}'
+    monkeypatch.setattr(server, "RUNNER", slow_model)
+    server.chat("and something else", "c1")
+    kept = [(m["role"], m["text"]) for m in sp.load_conv(c["id"])["messages"]]
+    assert kept == [("user", "find me a bass"), ("assistant", "bass: 1 and 2"),
+                    ("user", "and something else"), ("assistant", "ok")]
 
 
 def test_moved_out_elsewhere_goes_back_to_not_in_room(env):

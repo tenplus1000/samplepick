@@ -815,9 +815,10 @@ function schedulePoll() {
   if (wantPoll()) { POLL = setTimeout(pollRoom, 3000); }
 }
 function pollRoom() {
-  var id = CUR;
-  api("/api/talks/poll?id=" + encodeURIComponent(id) + "&n=" + MSGCOUNT).then(function (r) {
+  var id = CUR, n = MSGCOUNT;
+  api("/api/talks/poll?id=" + encodeURIComponent(id) + "&n=" + n).then(function (r) {
     if (id !== CUR || r.error) { return; }
+    if (n !== MSGCOUNT) { schedulePoll(); return; }   // a chat or send added messages meanwhile: ask again from there
     if (r.items) { setData(r); }
     var cover = false;
     (r.messages || []).forEach(function (m) {
