@@ -132,7 +132,9 @@ def _write_back(src: Path, dst: Path, before) -> None:
     if src.is_symlink() or not src.is_file():
         return
     now = _read(src)
-    if now is None or now == before or _read(dst) not in (before, None):
+    # the account's file must still be what was copied in: a file that did not exist then may be
+    # created, one deleted meanwhile (a logout) stays deleted, one changed meanwhile stays as it is
+    if now is None or now == before or _read(dst) != before:
         return
     tmp = dst.with_name(dst.name + ".codex-run")
     shutil.copy2(src, tmp)
