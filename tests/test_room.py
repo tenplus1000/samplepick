@@ -34,8 +34,10 @@ class FakeRoom:
     def replies(self, name, since):
         return [{"seq": s, "at": 0, "text": t} for s, f, t in self.posts if f == name and s > since]
 
-    def room_cmd(self, *args, sid):
+    def room_cmd(self, *args, sid=""):
         self.calls.append((args, sid))
+        if not sid:   # as the user: find the member by name
+            sid = next(s for s, m in self.members.items() if m["name"] == args[1])
         if args[0] == "join":
             self.members[sid] = {"name": args[args.index("--name") + 1], "kind": args[args.index("--kind") + 1], "off": False}
         elif args[0] in ("on", "off"):
@@ -121,6 +123,7 @@ def test_codex_member_file(env):
     assert c["agent"]["id"] == "thread-1"
     member = json.loads((env["tmp"] / "state" / "codex-members" / "thread-1.json").read_text())
     assert member == {"account": "x2", "home": str(env["tmp"] / "x2"), "model": "gpt-x", "effort": None}
+    assert (("on", "drums", "--room", "R1"), "") in env["fake"].calls   # marked online by the user
 
 
 def test_vendor_locked_while_online_then_moves_out_into_a_new_conversation(env):

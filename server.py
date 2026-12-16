@@ -550,7 +550,8 @@ def set_online(cid: str, on: bool) -> dict:
     ag = (c or {}).get("agent") or {}
     if not ag.get("room"):
         raise ValueError("it is not in a room")
-    room_link.set_online(ag["name"], ag["id"], on)
+    # Codex is marked online by the user (that is what makes it a background member); Claude by itself
+    room_link.set_online(ag["name"], ag["id"], on, ag["room"] if ag.get("vendor") == "codex" else "")
     return c
 
 

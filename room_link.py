@@ -70,11 +70,13 @@ def _write(vendor: str, sid: str, data: dict):
     tmp.replace(f)
 
 
-def _room(*args: str, sid: str):
+def _room(*args: str, sid: str = ""):
+    """Run the room command, as the member itself (sid) or, without sid, as the user (--user)."""
     cmd = rooms_dir() / "bin" / "room"
     if not cmd.exists():
         raise RoomError(f"the room command was not found: {cmd} (set rooms_dir)")
-    r = subprocess.run([str(cmd), *args, "--session", sid], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([str(cmd), *args, *(["--session", sid] if sid else ["--user"])],
+                       capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RoomError((r.stderr or r.stdout).strip()[-300:] or f"room {args[0]} failed")
     return r.stdout
@@ -126,6 +128,10 @@ def adopt(vendor: str, sid: str, name: str, room: str, account: str, home: Path,
         data = {"account": account, "home": str(home), "model": model or None, "effort": None}
     _write(vendor, sid, data)
     _room("join", room, "--kind", vendor, "--name", name, sid=sid)
+    if vendor == "codex":
+        # a Codex member without a window is woken only once someone else marks it online (then the
+        # rooms server records it as a background member); the member marking itself does not count
+        set_online(name, sid, True, room)
 
 
 def set_account(vendor: str, sid: str, account: str, old_home: Path, new_home: Path):
@@ -160,8 +166,12 @@ def set_model(vendor: str, sid: str, model: str):
         _write(vendor, sid, data)
 
 
-def set_online(name: str, sid: str, on: bool):
-    _room("on" if on else "off", name, sid=sid)
+def set_online(name: str, sid: str, on: bool, room: str = ""):
+    """Off as the member itself; on as the user, which for Codex is what makes it a background member."""
+    if on and room:
+        _room("on", name, "--room", room)
+    else:
+        _room("on" if on else "off", name, sid=sid)
 
 
 def move_out(name: str, sid: str):
