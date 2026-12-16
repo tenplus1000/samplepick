@@ -110,6 +110,31 @@ def test_room_member_running_and_windows_closed_on_each_system(os_name, tmp_path
     assert killed == [43]   # the room's own `claude -p` turn is left alone
 
 
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_close_windows_stops_only_claude_and_codex_resuming_that_id(os_name, monkeypatch):
+    sid = "qa123"
+    table = {
+        1: ["claude", "--resume", sid],                                       # closed
+        2: ["/usr/local/bin/codex", "resume", sid],                           # closed
+        3: ["node", "/x/lib/node_modules/@openai/codex/bin/codex.js", "resume", sid],   # closed (npm codex)
+        4: ["node", "/x/@anthropic-ai/claude-code/cli.js", "-r", sid],        # closed (npm claude)
+        5: ["claude", f"--resume={sid}"],                                     # closed
+        6: ["python3", "resume_queue.py", sid],                               # a script that mentions it
+        7: ["vim", "resume-notes", sid],                                      # an editor
+        8: ["/bin/zsh", "-c", "codex", "resume", sid],                        # a shell (macOS ps splits it)
+        9: ["/bin/zsh", "-c", f"codex resume {sid}"],                         # a shell (/proc keeps it whole)
+        10: ["claude", "--resume", "other", sid],                             # resumes another conversation
+        11: ["codex", "exec", "resume", sid],                                 # the room's background turn
+        12: ["codex", "app-server"],
+    }
+    monkeypatch.setattr(platforms, "all_args", lambda: iter(table.items()))
+    killed = []
+    monkeypatch.setattr(room_link.os, "kill", lambda pid, sig: killed.append(pid))
+    with simulate(os_name):
+        assert room_link.close_windows(sid) == 5
+    assert killed == [1, 2, 3, 4, 5]
+
+
 # ---- install places, virtual environments ----
 
 def test_find_bin_tries_the_install_places(tmp_path, monkeypatch):
@@ -178,6 +203,24 @@ def test_reveal_on_each_system(os_name, want, tmp_path, monkeypatch):
     with simulate(os_name):
         got = sp.reveal_command(f, True)
     assert got == [w.format(f=f, d=tmp_path) for w in want]
+
+
+@covers("samplepick.explorer_exe", os="wsl")
+def test_explorer_found_on_the_windows_drive_with_a_short_path(tmp_path, monkeypatch):
+    """A systemd service's PATH has no Windows folders: Explorer is still found on the Windows drive."""
+    exe = tmp_path / "mnt" / "c" / "Windows" / "explorer.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setattr(sp, "WINDOWS_EXPLORER", str(tmp_path / "mnt" / "*" / "Windows" / "explorer.exe"))
+    monkeypatch.setattr(sp.shutil, "which", lambda n: None)
+    monkeypatch.setattr(sp, "to_win", lambda p: "C:\\x\\" + Path(p).name)
+    with simulate("wsl"):
+        assert sp.explorer_exe() == str(exe)
+        assert sp.reveal_command(tmp_path / "a.wav", True) == [str(exe), "/select,C:\\x\\a.wav"]
+    exe.unlink()
+    with simulate("wsl"):
+        assert sp.explorer_exe() is None                          # interop off and no drive: Linux's way
+        assert sp.reveal_command(tmp_path / "a.wav", True)[0] == "xdg-open"
 
 
 @covers("samplepick.to_win", os="wsl")

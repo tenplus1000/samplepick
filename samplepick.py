@@ -22,6 +22,7 @@ Sample files are only ever copied, never moved. Copies stay on this machine.
 """
 import argparse
 import filecmp
+import glob
 import json
 import os
 import re
@@ -676,6 +677,18 @@ def is_wsl() -> bool:
     return platforms.system() == "wsl"
 
 
+# Where WSL mounts the Windows drives; a launcher's short PATH (systemd) leaves out the Windows folders.
+WINDOWS_EXPLORER = "/mnt/*/Windows/explorer.exe"
+
+
+def explorer_exe() -> str | None:
+    """Windows Explorer as seen from WSL: "explorer.exe" when it is on PATH, else its full path on the Windows
+    drive, None when interop is off or it is nowhere."""
+    if shutil.which("explorer.exe"):
+        return "explorer.exe"
+    return next(iter(sorted(glob.glob(WINDOWS_EXPLORER))), None)
+
+
 def reveal_command(target, select: bool, platform: str | None = None, wsl: bool | None = None) -> list[str]:
     """The command that shows `target` in the file manager. `select`: target is a file to highlight
     (a folder is just opened). WSL: Windows Explorer (explorer.exe, path converted with wslpath);
@@ -683,10 +696,10 @@ def reveal_command(target, select: bool, platform: str | None = None, wsl: bool 
     (it cannot highlight a file, so a file opens its folder)."""
     platform = platform or sys.platform
     if wsl is None:  # Windows Explorer is only usable from WSL when interop is on
-        wsl = platform.startswith("linux") and is_wsl() and shutil.which("explorer.exe") is not None
+        wsl = platform.startswith("linux") and is_wsl() and explorer_exe() is not None
     target = Path(target)
     if wsl:
-        return ["explorer.exe", ("/select," if select else "") + to_win(target)]
+        return [explorer_exe() or "explorer.exe", ("/select," if select else "") + to_win(target)]
     if platform == "win32":
         return ["explorer.exe", ("/select," if select else "") + str(target)]
     if platform == "darwin":

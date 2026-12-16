@@ -16,7 +16,8 @@ MARKERS = re.compile(r"(?<![\w])system\(\)|bwrap|platforms\.system\(\)|sys\.plat
                      r'"ps"|"open"')
 # reached on one system only (the function that calls it is tested on all three): only that one is required
 SINGLE = {"samplepick.to_win": ("wsl",), "platforms._ps": ("darwin",), "accounts.in_keychain": ("darwin",),
-          "codex_run.bwrap_command": ("wsl", "linux")}   # Keychain: macOS only; bwrap: Linux and WSL only
+          "codex_run.bwrap_command": ("wsl", "linux"), "samplepick.explorer_exe": ("wsl",)}
+# Keychain: macOS only; bwrap: Linux and WSL only; Windows Explorer: WSL only
 
 
 def _defs(tree):

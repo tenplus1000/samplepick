@@ -73,16 +73,38 @@ def running(vendor: str, sid: str) -> bool:
     return sid in " ".join(platforms.args(pid) or [])
 
 
+def _program(args: list) -> str:
+    """"claude" or "codex" when the command line is one of them (run directly, or as a node / .exe / .cmd
+    entry), else ""."""
+    for a in args[:2]:
+        base = os.path.basename(a)
+        stem = base.rsplit(".", 1)[0] if base.endswith((".js", ".mjs", ".cjs", ".exe", ".cmd")) else base
+        if stem in ("claude", "codex"):
+            return stem
+        if base == "cli.js" and "claude-code" in a:
+            return "claude"
+    return ""
+
+
+def holds_window(args: list, sid: str) -> bool:
+    """A claude or codex window resuming exactly this conversation: `claude --resume <sid>` (or -r, or
+    --resume=<sid>), `codex resume <sid>`. Background turns (`claude -p`, `codex exec`, the codex app-server)
+    and every other program (a shell, an editor, a script that only mentions the id) are not."""
+    program = _program(args)
+    if not program or "-p" in args or "--print" in args or "exec" in args or "app-server" in args:
+        return False
+    flags = ("--resume", "-r") if program == "claude" else ("resume",)
+    if program == "claude" and f"--resume={sid}" in args:
+        return True
+    return any(a in flags and i + 1 < len(args) and args[i + 1] == sid for i, a in enumerate(args))
+
+
 def close_windows(sid: str) -> int:
     """Stop interactive programs that hold this conversation (a window someone opened with resume);
     background turns of the rooms server (`claude -p`, the codex app-server) are left alone."""
     n = 0
     for pid, args in platforms.all_args():
-        if pid == os.getpid():
-            continue
-        if sid not in args or "resume" not in " ".join(args):
-            continue
-        if "-p" in args or "--print" in args or "app-server" in args or "exec" in args:
+        if pid == os.getpid() or not holds_window(args, sid):
             continue
         try:
             os.kill(pid, signal.SIGTERM)
