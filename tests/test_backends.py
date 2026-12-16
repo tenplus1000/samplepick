@@ -166,9 +166,20 @@ def test_one_name_is_one_account(monkeypatch):
     monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", "main=/testX:work=/w")
     assert server.homes() == ({}, {"work": "/w"})   # neither "main": it cannot say which one is meant
     assert server.backend_name("main") == "work" and str(server.codex_home()) == "/w"
-    with pytest.raises(server.ChatError, match="no such account"):
+    with pytest.raises(server.ChatError, match="main"):
         server.claude_env("main")
     assert len(server.account_warnings()) == 1 and "main" in server.account_warnings()[0]
+
+
+def test_no_usable_account_still_loads_the_conversation(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "DATA", tmp_path / "data")
+    monkeypatch.setattr(sp, "ROOT", tmp_path / "picks")
+    monkeypatch.setenv("SAMPLEPICK_CLAUDE_HOMES", "main=/testC")
+    monkeypatch.setenv("SAMPLEPICK_CODEX_HOMES", "main=/testX")
+    st = server.state()   # the page still opens
+    assert st["backend"] == "" and "messages" in st
+    r = server.chat("hi", "main")   # using it says why
+    assert r["messages"][-1]["role"] == "error" and "main" in r["messages"][-1]["text"]
 
 
 def test_accounts_from_the_rooms_tool(tmp_path, monkeypatch):

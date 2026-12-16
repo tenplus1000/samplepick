@@ -172,7 +172,7 @@ def account(key: str) -> dict:
         return {"key": key, "vendor": "claude", "folder": claude[key], "home": accounts.claude_home(claude[key])}
     if key in codex:
         return {"key": key, "vendor": "codex", "folder": codex[key], "home": accounts.codex_home(codex[key])}
-    raise ChatError(f"no such account: {key} (set claude_homes / codex_homes)")
+    raise ChatError(" ".join(account_warnings()) or f"no such account: {key} (set claude_homes / codex_homes)")
 
 
 def backend_name(name: str = "") -> str:
@@ -185,9 +185,7 @@ def backend_name(name: str = "") -> str:
     for vendor, homes_ in (("codex", codex), ("claude", claude)):
         if name.startswith(vendor) and homes_:
             return next(iter(homes_))
-    if not (claude or codex):
-        raise ChatError(" ".join(account_warnings()) or "no accounts are set up")
-    return next(iter(claude or codex))
+    return next(iter(claude or codex), "")   # "" when no account can be used: only using one fails
 
 
 def vendor_of(key: str) -> str:
@@ -331,6 +329,8 @@ def call_model(backend: str, prompt: str, model: str = "") -> str:
     try:
         if RUNNER:
             out = RUNNER(backend, prompt)
+        elif not backend_name(backend):
+            account("")   # no usable account: says why (e.g. one name set for both vendors)
         elif vendor_of(backend) == "codex":
             out = run_codex(prompt, backend_name(backend), model)
         else:
