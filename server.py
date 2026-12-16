@@ -181,10 +181,12 @@ def migrate_settings() -> bool:
         return False
     if not isinstance(data, dict) or not any(k in data for k in _OLD_SECOND.values()):
         return False
-    taken = set(_OLD_SECOND) | {n for v in _OLD_SECOND
-                                for src in (*_homes_sources(v, data), data.get(f"extra_{v}_homes"))
-                                for n in _parse_homes(src)}
     aliases = dict(data.get("backend_aliases") or {})
+    # a new name must not take an account name of either vendor, a saved alias (its old conversations
+    # would then reach the new account) or an old name the older versions used
+    taken = set(_OLD_SECOND) | {f"{v}-alt" for v in _OLD_SECOND} | set(aliases) | {
+        n for v in _OLD_SECOND for src in (*_homes_sources(v, data), data.get(f"extra_{v}_homes"))
+        for n in _parse_homes(src)}
     for vendor, key in _OLD_SECOND.items():
         folder = str(data.pop(key, "") or "")
         if not folder:

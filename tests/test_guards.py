@@ -250,14 +250,17 @@ def test_write_settings_keeps_permissions_and_a_backup(tmp_path):
 SOURCES = ("none", "variable", "settings", "rooms")
 
 
+@pytest.mark.parametrize("alias", ["none", "other", "same"])
 @pytest.mark.parametrize("claude", [(s, o) for s in SOURCES for o in ("absent", "listed", "elsewhere")])
 @pytest.mark.parametrize("codex", [(s, o) for s in SOURCES for o in ("absent", "listed", "elsewhere")])
-def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch, claude, codex):
+def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch, claude, codex, alias):
     """Every source of accounts for each vendor (none, a SAMPLEPICK_*_HOMES variable, the settings' own list,
     the rooms tool's list), with the old second-login field absent, on a folder in that list, or elsewhere:
     every account and every name (the old <vendor>-alt, an alias of the user's pointing at it) seen before the
     rewrite still reaches the same folder of the same vendor after it, and at the next start too (when a
-    variable given for one start is gone)."""
+    variable given for one start is gone). A saved alias may be named what the rewrite would name the old
+    folder ("team" for Claude, then "codex-team" for Codex) and point at the other vendor's old account or
+    its own."""
     import server
     cfg, rooms, data = tmp_path / "settings.json", {}, {"backend_aliases": {}}
     for vendor, (source, old) in (("claude", claude), ("codex", codex)):
@@ -273,6 +276,9 @@ def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch
         if old != "absent":
             data[server._OLD_SECOND[vendor]] = f(mate) if old == "listed" else str(tmp_path / "w" / vendor / ".team")
             data["backend_aliases"][f"my-{vendor}"] = f"{vendor}-alt"
+    if alias != "none":
+        data["backend_aliases"].update({"team": "codex-alt", "codex-team": "claude-alt"} if alias == "other" else
+                                       {"team": "claude-alt", "codex-team": "codex-alt"})
     data["extra_codex_homes"] = {"spare": str(tmp_path / "spare")}
     monkeypatch.setattr(server.room_link, "rooms_env", lambda: rooms)
     cfg.write_text(__import__("json").dumps(data))
@@ -287,7 +293,8 @@ def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch
     for vendor, key in server._OLD_SECOND.items():
         if key in data:
             home = server.accounts.claude_home if vendor == "claude" else server.accounts.codex_home
-            kept[f"{vendor}-alt"] = kept[f"my-{vendor}"] = (vendor, os.path.realpath(home(data[key])))
+            names = [n for n, v in data["backend_aliases"].items() if v == f"{vendor}-alt"] + [f"{vendor}-alt"]
+            kept.update({n: (vendor, os.path.realpath(home(data[key]))) for n in names if n not in before})
     assert server.migrate_settings() is bool(kept)
     after = {**before, **kept}
     assert {n: where(n) for n in after} == after
