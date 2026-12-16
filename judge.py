@@ -19,7 +19,8 @@ import urllib.request
 
 import config
 
-MODEL = "typesafe/jev-1.13"
+MODEL = "typesafe/jev-1.14"
+NO_RETENTION = {"data_collection": "deny", "zdr": True}   # 2026-12-16：判官一律不留資料
 URL = "https://openrouter.ai/api/alpha/decisions"
 TIMEOUT = 30.0  # seconds; a slower self-hosted model can raise it with SAMPLEPICK_JUDGE_TIMEOUT
 
@@ -91,7 +92,10 @@ def ask(state_text: str, questions: dict, *, data=None, caller: str = "samplepic
         _log(state_text, questions, answers, time.time() - started, info, data, caller)
 
     try:
-        response = _post(url, json={"model": model, "state": state_text, "questions": questions},
+        payload = {"model": model, "state": state_text, "questions": questions}
+        if "openrouter.ai" in url:
+            payload["provider"] = NO_RETENTION   # 只走不收資料、零保留的供應商
+        response = _post(url, json=payload,
                          headers=headers, timeout=_timeout())
     except Exception as e:  # network down, timeout, DNS: still a call that was tried
         fail({"error": {"status": 0, "body": f"{type(e).__name__}: {e}"[:2000]}})

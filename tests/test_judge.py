@@ -43,7 +43,8 @@ def test_request_shape_headers_and_log(tmp_path, monkeypatch, sent):
     r = judge.ask("Samples:\n#1: bell", qs, data=tmp_path)
     url, kw = sent[0]
     assert url == "https://openrouter.ai/api/alpha/decisions"
-    assert kw["json"] == {"model": "typesafe/jev-1.13", "state": "Samples:\n#1: bell", "questions": qs}
+    assert kw["json"] == {"model": "typesafe/jev-1.14", "state": "Samples:\n#1: bell", "questions": qs,
+                          "provider": {"data_collection": "deny", "zdr": True}}   # 不留資料
     assert kw["headers"] == {"Authorization": "Bearer or-key"}
     assert kw["timeout"] == 30.0
     assert r["answers"] == {"s1": {"noul": 0.8}} and r["usage"] == {"cost": 0.0002}
@@ -96,7 +97,7 @@ def test_failed_call_is_logged_and_not_retried(tmp_path, monkeypatch, sent, resp
     row, = log_rows(tmp_path)
     assert row["answers"]["error"]["status"] == status
     assert row["state"] == "the state" and row["questions"] == {"s1": {"type": "noul"}}
-    assert row["model"] == "typesafe/jev-1.13"
+    assert row["model"] == "typesafe/jev-1.14"
 
 
 def test_network_error_is_logged(tmp_path, monkeypatch):
