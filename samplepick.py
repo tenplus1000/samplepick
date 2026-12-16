@@ -34,6 +34,7 @@ from pathlib import Path
 
 import config
 import library
+import platforms
 
 HERE = Path(__file__).resolve().parent
 DATA = config.data_dir()
@@ -672,12 +673,7 @@ def ask(question: str, type=None, words=None, key=None, bpm=None, options=None, 
 
 
 def is_wsl() -> bool:
-    if os.environ.get("WSL_DISTRO_NAME"):
-        return True
-    try:
-        return "microsoft" in Path("/proc/version").read_text().lower()
-    except OSError:
-        return False
+    return platforms.system() == "wsl"
 
 
 def reveal_command(target, select: bool, platform: str | None = None, wsl: bool | None = None) -> list[str]:

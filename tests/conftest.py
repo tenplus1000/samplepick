@@ -2,6 +2,8 @@ import wave
 
 import pytest
 
+import platforms
+
 
 def make_wav(path, seconds=1.0, rate=8000):
     """A tiny silent mono 16-bit WAV of the given length."""
@@ -26,3 +28,4 @@ def clean_env(monkeypatch, tmp_path):
               "SAMPLEPICK_PROGRAM_CONVERSATIONS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SAMPLEPICK_ROOMS_DIR", str(tmp_path / "no-rooms"))   # not the machine's rooms install
+    monkeypatch.setattr(platforms, "BIN_DIRS", ())   # programs only from the PATH a test gives

@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import config
+import platforms
 
 STATE = Path.home() / ".local/state/agent-rooms"
 
@@ -69,29 +70,22 @@ def running(vendor: str, sid: str) -> bool:
         pid = int((STATE / "claude-members" / "running" / f"{sid}.pid").read_text().strip() or 0)
     except (OSError, ValueError):
         return False
-    try:
-        return sid in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
-    except OSError:
-        return False
+    return sid in " ".join(platforms.args(pid) or [])
 
 
 def close_windows(sid: str) -> int:
     """Stop interactive programs that hold this conversation (a window someone opened with resume);
     background turns of the rooms server (`claude -p`, the codex app-server) are left alone."""
     n = 0
-    for p in Path("/proc").iterdir():
-        if not p.name.isdigit() or int(p.name) == os.getpid():
-            continue
-        try:
-            args = p.joinpath("cmdline").read_bytes().decode(errors="replace").split("\0")
-        except OSError:
+    for pid, args in platforms.all_args():
+        if pid == os.getpid():
             continue
         if sid not in args or "resume" not in " ".join(args):
             continue
         if "-p" in args or "--print" in args or "app-server" in args or "exec" in args:
             continue
         try:
-            os.kill(int(p.name), signal.SIGTERM)
+            os.kill(pid, signal.SIGTERM)
             n += 1
         except OSError:
             pass

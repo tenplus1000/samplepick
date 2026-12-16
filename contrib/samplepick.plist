@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd agent for the samplepick page on macOS (Linux / WSL: samplepick.service): starts at login,
+     restarts if it dies.
+     Install: change /Users/YOU/samplepick to where the repo is and YOU in the log paths to your user, save as
+     ~/Library/LaunchAgents/samplepick.server.plist, then
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/samplepick.server.plist
+     Stop: launchctl bootout gui/$(id -u)/samplepick.server
+     launchd's PATH has only system folders, so Homebrew's is added below; claude, codex and ffmpeg are also
+     looked for in ~/.local/bin and the npm/bun/volta global folders. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>samplepick.server</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/env</string><string>python3</string><string>-u</string><string>server.py</string>
+    <string>--port</string><string>8772</string></array>
+  <key>WorkingDirectory</key><string>/Users/YOU/samplepick</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/samplepick.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/samplepick.log</string>
+</dict>
+</plist>

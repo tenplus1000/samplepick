@@ -11,7 +11,27 @@ tick the ones you like, and the keepers are copied into a folder you can drag st
 
 ## Install
 
-Python 3.10+ and nothing else (standard library only).
+Python 3.10+ and nothing else (standard library only). It runs on Linux, WSL (Windows Subsystem for Linux)
+and macOS; on Windows, run it inside WSL. What each system needs:
+
+| | Linux | WSL | macOS |
+|---|---|---|---|
+| Python 3.10+ | your package manager | `sudo apt install python3` | `brew install python` (or python.org) |
+| `ffmpeg` (listening analysis only) | `sudo apt install ffmpeg` | `sudo apt install ffmpeg` | `brew install ffmpeg` |
+| chat with `claude` | Claude Code's installer | Claude Code's installer, inside WSL | Claude Code's installer; not yet usable from the page, which looks for `.credentials.json` and macOS keeps the login in the Keychain |
+| chat with `codex` | `npm i -g @openai/codex` and `sudo apt install bubblewrap` | same as Linux | not yet: the codex backend needs bubblewrap, which macOS lacks |
+| "show location" | `xdg-open` (your file manager) | Windows File Explorer | Finder |
+
+A launcher (a systemd service, a launchd agent, a desktop shortcut) usually starts with a short PATH. When
+`claude`, `codex` or `ffmpeg` is not on it, samplepick also looks in `~/.local/bin`, `/opt/homebrew/bin`,
+`/usr/local/bin` and the npm/bun/volta global folders (`platforms.find_bin`); for a Codex installed with nvm,
+set `codex_command` in the settings. `contrib/samplepick.service` (systemd user service, Linux/WSL) and
+`contrib/samplepick.plist` (launchd agent, macOS) start the page at login; how to install each is at the top
+of the file.
+
+The macOS and WSL paths are tested by faking the system (`tests/oscheck.py`); `tests/test_platforms.py`
+fails when a function that depends on the system lacks a test on one of the three. Day-to-day use has been on
+WSL and Linux; macOS has not been tried on a real Mac yet.
 
 ```
 git clone <this repo> samplepick && cd samplepick
@@ -85,8 +105,8 @@ Other commands: `folders`, `look FOLDER` (files in a save folder with the index'
 `block 4 7 --why ...` / `unblock` / `blocked` (never pick these again), `stats` (how often each sample was
 shown and saved). All output is JSON.
 
-`reveal` uses Windows Explorer on WSL (`explorer.exe`), `open -R` on macOS, and `xdg-open` on the folder
-on other Linux (it cannot highlight a single file).
+`reveal` uses Windows Explorer on WSL (`explorer.exe`), `open -R` (Finder) on macOS, and `xdg-open` on the
+folder on other Linux (it cannot highlight a single file).
 
 ## Web page
 
@@ -119,7 +139,7 @@ login per backend.
 
 Install NumPy in the app environment (`pip install '.[audio]'`). To build the index or embed a text
 description or new reference file, set `SAMPLEPICK_CLAP_PYTHON` to a Python with Tactus and its
-models extra (default `~/tactus/.venv/bin/python`). The pinned CLAP Music weights
+models extra (default the python of `~/tactus/.venv`: `bin/python`, or `Scripts\python.exe` on Windows). The pinned CLAP Music weights
 (`openmirlab/larger_clap_music`, revision in `clap_index.py`) must be cached locally.
 CLAP processes audio locally. The judge receives text and similarity scores.
 

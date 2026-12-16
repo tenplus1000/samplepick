@@ -81,7 +81,7 @@ def test_claude_command_and_env(tmp_path, monkeypatch):
     monkeypatch.setattr(server.subprocess, "run", lambda argv, **k: seen.update(argv=argv, **k) or R)
     assert server.run_claude("prompt") == "answer"
     a = seen["argv"]
-    assert a[0] == "claude" and a[a.index("--tools") + 1] == "" and "--no-session-persistence" in a
+    assert a[0] == "/usr/bin/claude" and a[a.index("--tools") + 1] == "" and "--no-session-persistence" in a
     assert "CLAUDE_CONFIG_DIR" not in seen["env"] and "CLAUDECODE" not in seen["env"]
     assert not any(k.startswith("CLAUDE_CODE_") for k in seen["env"])
     assert seen["cwd"] == tmp_path / "agent"

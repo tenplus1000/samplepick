@@ -12,7 +12,7 @@ Two sources, each off until configured:
             three times out of three, and the key in the file or folder name is right. A short clip of
             the audio is uploaded to that URL, so leave it unset if the audio must not leave the machine.
 A sample reaches both as its opening seconds, mono 44.1 kHz (a smaller upload; 22 kHz lost onsets);
-that clip is made with ffmpeg, which must be on the PATH.
+that clip is made with ffmpeg (from the PATH, else the usual install places, see platforms.find_bin).
 """
 import json
 import os
@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import config
+import platforms
 
 WORKER = Path(__file__).resolve().parent / "timbre_worker.py"
 CLIP = 12            # seconds sent to Phonon (chords need a few bars)
@@ -80,7 +81,7 @@ def _append(cache: Path, rows: list[dict]) -> None:
 
 def _clip(src: Path, dst: Path, seconds: int) -> bool:
     try:
-        r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-t", str(seconds), "-i", str(src),
+        r = subprocess.run([platforms.find_bin("ffmpeg") or "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-t", str(seconds), "-i", str(src),
                             "-ac", "1", "-ar", "44100", str(dst)], capture_output=True)
     except OSError:  # no ffmpeg
         return False

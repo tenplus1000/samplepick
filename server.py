@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 import accounts
 import config
+import platforms
 import room_bridge
 import room_link
 import samplepick as sp
@@ -208,17 +209,24 @@ def claude_env(key: str = "") -> dict:
     return env
 
 
+def _claude_command() -> str:
+    """claude from PATH, else from where its installer or Homebrew/npm put it (a launcher's PATH is short)."""
+    found = platforms.find_bin("claude")
+    if not found:
+        raise ChatError("claude: the `claude` command was not found (install Claude Code, or use the codex backend)")
+    return found
+
+
 def run_claude(prompt: str, key: str = "", model: str = "") -> str:
     cwd = AGENT_CWD
     cwd.mkdir(exist_ok=True)
-    if not shutil.which("claude"):
-        raise ChatError("claude: the `claude` command was not found (install Claude Code, or use the codex backend)")
-    r = subprocess.run(["claude", "-p", "--output-format", "json", "--system-prompt", PROMPT.read_text(),
+    claude = _claude_command()
+    r = subprocess.run([claude, "-p", "--output-format", "json", "--system-prompt", PROMPT.read_text(),
                         "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                         "--setting-sources", "project", "--settings", '{"disableAllHooks": true}',
                         "--tools", ""] + (["--model", model] if model else []),
                        input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=cwd,
-                       env=claude_env(key))
+                       env=platforms.with_bin_dir(claude_env(key), claude))
     try:
         body = json.loads(r.stdout)
     except ValueError:
@@ -231,7 +239,7 @@ def run_claude(prompt: str, key: str = "", model: str = "") -> str:
 def _codex_command() -> str:
     configured = config.settings().get("codex_command")
     for name in ([configured] if configured else ["codex", "codex.exe"]):
-        f = shutil.which(name)
+        f = shutil.which(name) or platforms.find_bin(name)
         if f:
             return f
     raise ChatError("codex: the `codex` command was not found")
@@ -422,10 +430,9 @@ def session_turn(ag: dict, text: str, new: bool = False) -> str:
     new: start it (Claude gets the id from ag, Codex gives one back and it is stored in ag). Returns the reply."""
     acct = account(ag["account"])
     if acct["vendor"] == "claude":
-        if not shutil.which("claude"):
-            raise ChatError("claude: the `claude` command was not found")
-        env = dict(claude_env(acct["key"]), ROOMS_DISPATCHED="1")
-        cmd = ["claude", "-p", "--output-format", "json", "--permission-mode", "auto",
+        claude = _claude_command()
+        env = dict(platforms.with_bin_dir(claude_env(acct["key"]), claude), ROOMS_DISPATCHED="1")
+        cmd = [claude, "-p", "--output-format", "json", "--permission-mode", "auto",
                *(["--session-id"] if new else ["--resume"]), ag["id"], *(["--model", ag["model"]] if ag.get("model") else [])]
         r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=SEED_TIMEOUT, cwd=ag["cwd"], env=env)
         try:

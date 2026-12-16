@@ -8,7 +8,7 @@
 The model is Tactus's public CLAP Music checkpoint (openmirlab/larger_clap_music, pinned revision), run on
 CPU from the weights already in the Hugging Face cache (local_files_only: nothing is downloaded, no audio
 leaves the machine). Building and embedding a query need torch, so those run in the Tactus venv
-(SAMPLEPICK_CLAP_PYTHON, default ~/tactus/.venv/bin/python; this file re-runs itself there). Searching only
+(SAMPLEPICK_CLAP_PYTHON, default the python of ~/tactus/.venv; this file re-runs itself there). Searching only
 needs numpy and works in any python.
 
 The index grows in parts: every build writes one new data/clap/<space>/part-*.npz with the samples it
@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+import platforms
+
 HERE = Path(__file__).resolve().parent
 MODEL_ID = "openmirlab/larger_clap_music"
 REVISION = "8c4da9f9534fd039b70c4064b9e38da6f0580a46"
@@ -33,7 +35,7 @@ SPACE = f"{MODEL_ID}@{REVISION}"
 SR = 48_000
 MAX_SEC = 30.0          # a long loop is heard from its start: three CLAP windows
 BATCH = 8
-PYTHON = Path(os.environ.get("SAMPLEPICK_CLAP_PYTHON") or Path.home() / "tactus" / ".venv" / "bin" / "python").expanduser()
+PYTHON = Path(os.environ.get("SAMPLEPICK_CLAP_PYTHON") or platforms.venv_python(Path.home() / "tactus" / ".venv")).expanduser()
 QUERY_TIMEOUT = 240
 
 
