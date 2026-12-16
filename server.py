@@ -115,16 +115,11 @@ AGENT_CWD = Path(tempfile.gettempdir()) / "samplepick-agent"
 # ---- accounts: Claude config folders and Codex homes from the user's own settings (accounts.py reads them) ----
 
 def _parse_homes(value) -> dict:
-    """'name=folder:name=folder' (as the rooms tool's ROOMS_*_HOMES), or a {name: folder} mapping; an empty
-    folder is the program's own default login."""
+    """'name=folder' entries separated like PATH (as the rooms tool's ROOMS_*_HOMES; ";" on Windows), or a
+    {name: folder} mapping; an empty folder is the program's own default login."""
     if isinstance(value, dict):
         return {str(k): str(v or "") for k, v in value.items()}
-    out = {}
-    for part in str(value or "").split(":"):
-        name, sep, folder = part.strip().partition("=")
-        if sep and name.strip():
-            out[name.strip()] = folder.strip()
-    return out
+    return accounts.parse_homes(str(value or ""))
 
 
 def _vendor_homes(vendor: str) -> dict:
@@ -330,10 +325,10 @@ def _has_codex() -> bool:
 
 def _codex_command() -> str:
     configured = config.settings().get("codex_command")
-    for name in ([configured] if configured else ["codex", "codex.exe"]):
-        f = shutil.which(name) or platforms.find_bin(name)
-        if f:
-            return f
+    name = configured or "codex"      # on Windows, which() finds codex.exe / codex.cmd itself
+    f = shutil.which(name) or platforms.find_bin(name)
+    if f:
+        return f
     raise ChatError("codex: the `codex` command was not found")
 
 
@@ -458,9 +453,8 @@ def guide_file(c: dict) -> Path:
 
 def _codex_env(home: Path) -> dict:
     codex = _codex_command()
-    env = dict(os.environ, CODEX_HOME=str(home), ROOMS_DISPATCHED="1")
-    env["PATH"] = str(Path(os.path.realpath(codex)).parent) + os.pathsep + str(Path(codex).parent) + os.pathsep + env.get("PATH", "")
-    return env
+    env = platforms.with_bin_dir(dict(os.environ, CODEX_HOME=str(home), ROOMS_DISPATCHED="1"), codex)
+    return platforms.with_bin_dir(env, os.path.realpath(codex))
 
 
 def session_turn(ag: dict, text: str, new: bool = False) -> str:

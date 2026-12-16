@@ -1,5 +1,6 @@
 """A conversation called into the room: real session, member file, account / vendor rules, replies."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -320,3 +321,12 @@ def test_moved_out_elsewhere_goes_back_to_not_in_room(env):
     got = server.poll(c["id"], 0)
     assert got["agent"]["room"] == "" and sp.load_conv(c["id"])["agent"]["room"] == ""
     assert sp.list_convs()[0]["room"] == ""
+
+
+def test_account_name_is_the_rooms_name_for_that_folder(tmp_path, monkeypatch):
+    import room_link
+    monkeypatch.setattr(room_link, "rooms_env", lambda: {
+        "ROOMS_CODEX_HOMES": f"x1=:x2={tmp_path}/.codex-two", "ROOMS_CLAUDE_HOMES": f"c1={tmp_path}/c"})
+    assert room_link.account_name("codex", tmp_path / ".codex-two", "fb") == "x2"
+    assert room_link.account_name("codex", Path.home() / ".codex", "fb") == "x1"        # the default login
+    assert room_link.account_name("claude", tmp_path / ".codex-two", "fb") == "fb"     # not a Claude folder

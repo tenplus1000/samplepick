@@ -1,6 +1,6 @@
 """What differs between the systems samplepick runs on: Linux, WSL and macOS (on Windows, run it in WSL).
 
-Everything that depends on the system asks here (system(), LINUX), so tests can fake each one
+Everything that depends on the system asks here (system(), has_proc()), so tests can fake each one
 (tests/oscheck.py) and tests/test_platforms.py can check that every such function is tested on all three.
 
 - system(): "darwin" (macOS), "wsl", "linux" or "windows".
@@ -8,7 +8,6 @@ Everything that depends on the system asks here (system(), LINUX), so tests can 
   one string split on spaces, good enough to see whether an argument or a conversation id is in it.
 - find_bin(): a launcher (systemd, launchd, a desktop shortcut) often starts with a short PATH, so when PATH
   does not have the program, the usual install places are tried (Homebrew, ~/.local/bin, npm/bun/volta).
-- venv_python(): a virtual environment's interpreter is bin/python, or Scripts\\python.exe on Windows.
 """
 import os
 import shutil
@@ -16,7 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-LINUX = os.path.isdir("/proc/self")
+def has_proc() -> bool:
+    """Linux and WSL list programs in /proc; macOS has none."""
+    return os.path.isdir("/proc/self")
 
 
 def system() -> str:
@@ -48,7 +49,7 @@ def args(pid) -> list[str] | None:
         pid = int(pid)
     except (TypeError, ValueError):
         return None
-    if LINUX:
+    if has_proc():
         try:
             raw = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
@@ -60,7 +61,7 @@ def args(pid) -> list[str] | None:
 
 def all_args():
     """(pid, command line) of every program that can be read."""
-    if LINUX:
+    if has_proc():
         for p in Path("/proc").iterdir():
             if p.name.isdigit():
                 got = args(p.name)
@@ -99,11 +100,3 @@ def with_bin_dir(env: dict, program: str) -> dict:
     if folder in path.split(os.pathsep):
         return env
     return dict(env, PATH=folder + (os.pathsep + path if path else ""))
-
-
-def venv_python(folder) -> Path:
-    """The interpreter of a virtual environment folder."""
-    folder = Path(folder).expanduser()
-    if system() == "windows":
-        return folder / "Scripts" / "python.exe"
-    return folder / "bin" / "python"

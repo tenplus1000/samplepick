@@ -13,6 +13,7 @@ import signal
 import subprocess
 from pathlib import Path
 
+import accounts
 import config
 import platforms
 
@@ -43,11 +44,9 @@ def rooms_env() -> dict:
 def account_name(vendor: str, home: Path, fallback: str) -> str:
     """The name the rooms server uses for this login folder (ROOMS_CLAUDE_HOMES / ROOMS_CODEX_HOMES)."""
     want = os.path.realpath(home)
-    for entry in rooms_env().get("ROOMS_CLAUDE_HOMES" if vendor == "claude" else "ROOMS_CODEX_HOMES", "").split(":"):
-        name, _, path = entry.strip().rpartition("=")
-        if path and os.path.realpath(os.path.expanduser(path)) == want:
-            return name or os.path.basename(path)
-    return fallback
+    folder_of = accounts.claude_home if vendor == "claude" else accounts.codex_home
+    listed = accounts.parse_homes(rooms_env().get("ROOMS_CLAUDE_HOMES" if vendor == "claude" else "ROOMS_CODEX_HOMES", ""))
+    return next((name for name, folder in listed.items() if os.path.realpath(folder_of(folder)) == want), fallback)
 
 
 def _room(*args: str, sid: str = ""):

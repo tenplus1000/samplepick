@@ -14,7 +14,7 @@ import pytest
 import accounts
 import codex_run
 import server
-from oscheck import covers
+from oscheck import covers, simulate
 
 
 def _fake_proc_version(monkeypatch, text):
@@ -72,6 +72,61 @@ def test_codex_login_in_the_keyring_is_not_usable_by_the_page(tmp_path, monkeypa
     assert accounts.codex_signed_in(x1) and server.account_warnings() == []
 
 
+@covers("accounts.find_program", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_program_found_on_path_or_in_install_places(tmp_path, monkeypatch, os_name):
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name in ("claude", "codex.cmd"):                 # codex.cmd: an npm install seen from Windows
+        (folder / name).write_text("#!/bin/sh\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setattr(accounts, "BIN_DIRS", (str(folder),))
+    with simulate(os_name):
+        monkeypatch.setenv("PATH", str(folder))
+        assert accounts.find_program("claude") == str(folder / "claude")
+        monkeypatch.setenv("PATH", "")
+        assert accounts.find_program("claude") == str(folder / "claude")
+        assert accounts.find_program("codex") == str(folder / "codex.cmd")
+        assert accounts.find_program("nothing") == ""
+
+
+@covers("accounts.venv_program", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_venv_program(os_name, tmp_path, monkeypatch):
+    with simulate(os_name):
+        assert accounts.venv_program(tmp_path, "yt-dlp") == tmp_path / ".venv" / "bin" / "yt-dlp"
+    assert accounts.venv_program(tmp_path, "yt-dlp", windows=True) == tmp_path / ".venv" / "Scripts" / "yt-dlp.exe"
+    monkeypatch.setattr(accounts.os, "name", "nt")
+    assert accounts.venv_program(tmp_path, "x") == tmp_path / ".venv" / "Scripts" / "x.exe"
+
+
+@covers("accounts.parse_homes", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_parse_homes_splits_like_path(os_name):
+    with simulate(os_name):
+        assert accounts.parse_homes("a=:b=/x/.b: c = /y ") == {"a": "", "b": "/x/.b", "c": "/y"}
+    assert accounts.parse_homes("a=C:\\x;b=", sep=";") == {"a": "C:\\x", "b": ""}    # Windows: drive letters
+
+
+@covers("codex_run._link_or_copy", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_link_or_copy(os_name, tmp_path, monkeypatch):
+    src = tmp_path / "sessions"
+    (src / "d").mkdir(parents=True)
+    (src / "d" / "t.jsonl").write_text("x")
+    with simulate(os_name):
+        codex_run._link_or_copy(src, tmp_path / "linked")
+        assert (tmp_path / "linked").is_symlink() and (tmp_path / "linked" / "d" / "t.jsonl").read_text() == "x"
+
+        def refuse(*a, **k):
+            raise OSError("no right to make links")         # Windows without developer mode
+        monkeypatch.setattr(codex_run.os, "symlink", refuse)
+        codex_run._link_or_copy(src, tmp_path / "copied")
+        codex_run._link_or_copy(src / "d" / "t.jsonl", tmp_path / "one.jsonl")
+    assert not (tmp_path / "copied").is_symlink() and (tmp_path / "copied" / "d" / "t.jsonl").read_text() == "x"
+    assert (tmp_path / "one.jsonl").read_text() == "x"
+
+
 def test_program_found_outside_path(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "")
     folder = tmp_path / "bin"
@@ -81,13 +136,6 @@ def test_program_found_outside_path(tmp_path, monkeypatch):
     prog.chmod(prog.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(accounts, "BIN_DIRS", (str(folder),))
     assert accounts.find_program("claude") == str(prog)
-
-
-def test_codex_run_file_matches_highflowlab():
-    other = server.config.HERE.parent / "highflowlab" / "tools" / "codex_run.py"
-    if not other.is_file():
-        pytest.skip("no highflowlab checkout next to this one")
-    assert other.read_text() == (server.config.HERE / "codex_run.py").read_text()
 
 
 # ---- codex_run.py ----

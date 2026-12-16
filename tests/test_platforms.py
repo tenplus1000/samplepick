@@ -11,9 +11,11 @@ from pathlib import Path
 from oscheck import OSES
 
 ROOT = Path(__file__).resolve().parent.parent
-MARKERS = re.compile(r"(?<![\w])system\(\)|bwrap|platforms\.system\(\)|sys\.platform|platforms\.LINUX|\bLINUX\b|/proc/|wslpath|explorer\.exe|"
+# the kinds of code that went wrong on another system (tests/test_guards.py also keeps them inside functions)
+SYSTEM = r'sys\.platform|os\.name\b|/proc/|"bwrap"|/usr/bin/security|os\.symlink|os\.pathsep|\.exe"'
+MARKERS = re.compile(r"(?<![\w])system\(\)|bwrap|platforms\.system\(\)|sys\.platform|has_proc\(\)|/proc/|wslpath|explorer\.exe|"
                      r"xdg-open|osascript|/usr/bin/security|launchctl|systemctl|/mnt/|microsoft|homebrew|"
-                     r'"ps"|"open"')
+                     r'"ps"|"open"|' + SYSTEM)
 # reached on one system only (the function that calls it is tested on all three): only that one is required
 SINGLE = {"samplepick.to_win": ("wsl",), "platforms._ps": ("darwin",), "accounts.in_keychain": ("darwin",),
           "codex_run.bwrap_command": ("wsl", "linux"), "samplepick.explorer_exe": ("wsl",)}

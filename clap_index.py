@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-import platforms
+import accounts
 
 HERE = Path(__file__).resolve().parent
 MODEL_ID = "openmirlab/larger_clap_music"
@@ -35,7 +35,7 @@ SPACE = f"{MODEL_ID}@{REVISION}"
 SR = 48_000
 MAX_SEC = 30.0          # a long loop is heard from its start: three CLAP windows
 BATCH = 8
-PYTHON = Path(os.environ.get("SAMPLEPICK_CLAP_PYTHON") or platforms.venv_python(Path.home() / "tactus" / ".venv")).expanduser()
+PYTHON = Path(os.environ.get("SAMPLEPICK_CLAP_PYTHON") or accounts.venv_program(Path.home() / "tactus", "python")).expanduser()
 QUERY_TIMEOUT = 240
 
 

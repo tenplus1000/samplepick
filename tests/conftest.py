@@ -30,4 +30,4 @@ def clean_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SAMPLEPICK_ROOMS_DIR", str(tmp_path / "no-rooms"))   # not the machine's rooms install
     monkeypatch.setattr(platforms, "BIN_DIRS", ())   # programs only from the PATH a test gives
     import samplepick
-    monkeypatch.setattr(samplepick, "WINDOWS_EXPLORER", str(tmp_path / "no-windows" / "explorer.exe"))
+    monkeypatch.setattr(samplepick, "WSL_DRIVES", str(tmp_path / "no-windows"))

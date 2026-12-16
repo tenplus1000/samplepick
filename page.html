@@ -690,6 +690,13 @@ function renderAll(msgs) {
 }
 function scrollEnd() { var c = $("chatlog"); c.scrollTop = c.scrollHeight; }
 
+// One check for everything that changes who answers, which conversation is shown, or the conversation itself:
+// none of it may happen while a chat or a send to the room is out (its answer would land in the wrong place).
+function busyNow() {
+  if (!BUSY && !INFLIGHT) { return false; }
+  toast(tr("Busy, wait a moment", "正在處理，等一下"));
+  return true;
+}
 function setBusy(b) { BUSY = b; $("busy").hidden = !b; $("bSend").disabled = b; if (b) { scrollEnd(); } }
 // ── who answers: one of the signed-in accounts (with a model), or a member of the room ──
 function acct(key) { return ACCOUNTS.filter(function (a) { return a.key === key; })[0] || null; }
@@ -739,7 +746,7 @@ function renderRoomChip() {
   $("room-on").textContent = off ? tr("Bring online", "上線") : tr("Take offline", "下線");
 }
 function pickAccount(key) {
-  if (BUSY) { return toast(tr("Busy, wait a moment", "正在處理，等一下")); }
+  if (busyNow()) { return; }
   MEMBER = "";
   if (!acct(key)) { return toast(tr("No such account: ", "沒有這個帳號：") + key); }
   if (!AGENT) { setBackend(key); return; }
@@ -763,12 +770,13 @@ function pickAccount(key) {
 }
 $("model-btn").onclick = function () {
   var a = acct(BACKEND);
-  if (!a || MEMBER) { return; }
+  if (!a || MEMBER || busyNow()) { return; }
   var p = openPopupMenu($("model-btn"));
   a.models.forEach(function (m) {
     var it = mk("div", "usel-item" + (m.id === MODEL ? " on" : ""), m.label + (m.id === a.default ? tr(" (default)", "（預設）") : ""));
     it.onclick = function () {
       p.done();
+      if (busyNow()) { return; }
       if (!AGENT) { MODEL = m.id; setBackend(BACKEND); return; }
       api("/api/talks/account", {id: CUR, backend: BACKEND, model: m.id}).then(function (r) {
         if (r.error) { return toast(r.error); }
@@ -787,11 +795,12 @@ function loadAgents() {
   });
 }
 $("room-btn").onclick = function () {
+  if (busyNow()) { return; }
   loadAgents().then(function () {
     var p = openPopupMenu($("room-btn"));
     p.box.appendChild(mk("div", "usel-sec", (ROOM.id || "") + " " + (ROOM.name || "")));
     var none = mk("div", "usel-item" + (MEMBER ? "" : " on"), inRoom() ? tr("Its own member @", "這段對話自己的成員 @") + AGENT.name : tr("(none: answer with the account)", "（不選：用帳號回）"));
-    none.onclick = function () { p.done(); MEMBER = ""; setBackend(BACKEND); };
+    none.onclick = function () { p.done(); if (busyNow()) { return; } MEMBER = ""; setBackend(BACKEND); };
     p.box.appendChild(none);
     (ROOM.members || []).forEach(function (m) {
       if (inRoom() && m.name === AGENT.name) { return; }
@@ -799,13 +808,13 @@ $("room-btn").onclick = function () {
       var dot = mk("span", "dot" + (m.online && !m.off ? " live" : "")); it.appendChild(dot);
       it.appendChild(document.createTextNode(m.name));
       if (m.off) { it.appendChild(mk("span", "sub", tr("offline", "下線"))); }
-      it.onclick = function () { p.done(); MEMBER = m.name; setBackend(BACKEND); };
+      it.onclick = function () { p.done(); if (busyNow()) { return; } MEMBER = m.name; setBackend(BACKEND); };
       p.box.appendChild(it);
     });
   });
 };
 $("room-on").onclick = function () {
-  if (!inRoom()) { return; }
+  if (!inRoom() || busyNow()) { return; }
   var on = AGENT.on === false;
   api("/api/talks/online", {id: CUR, on: on}).then(function (r) {
     if (r.error) { return toast(r.error); }
@@ -915,7 +924,7 @@ $("notes-new").onclick = function () { if (NOTES_PENDING != null) { setNotesBox(
 
 function send() {
   var text = $("txt").value.trim();
-  if (!text || BUSY) { return; }
+  if (!text || busyNow()) { return; }
   $("txt").value = "";
   var sel = SELECTED.slice();
   var to = MEMBER || (inRoom() ? AGENT.name : "");
@@ -1112,8 +1121,9 @@ function memberName(title) {
 }
 function callToRoom(t) {
   if (!ROOM.id) { return toast(tr("This tool is not attached to a room", "這個工具沒有接上房間")); }
+  if (busyNow()) { return; }
   inputBox(tr("Call into room ", "叫到房間 ") + ROOM.id + tr(": member name", "：成員名稱"), memberName(t.title), tr("Call", "叫進去")).then(function (name) {
-    if (!name) { return; }
+    if (!name || busyNow()) { return; }
     var cur = t.id === CUR;
     var key = cur ? BACKEND : (t.backend || BACKEND), model = cur ? MODEL : (t.model || "");
     toast(tr("Opening the conversation and calling it in… (can take a minute)", "正在開對話並叫進房間…（可能要一兩分鐘）"));
@@ -1131,7 +1141,7 @@ function callToRoom(t) {
   });
 }
 function openConvMenu() {
-  if (BUSY) { return toast(tr("Busy, wait a moment before switching", "正在處理，等一下再切換")); }
+  if (busyNow()) { return; }
   var popup = openPopupMenu($("conv-btn"));
   if (!TALKS.length) { popup.box.appendChild(mk("div", "usel-item", tr("(no conversations yet)", "（還沒有對話）"))); }
   var groups = [[tr("In the room", "在房間"), TALKS.filter(function (t) { return t.room; })],
@@ -1145,6 +1155,7 @@ function openConvMenu() {
   add.style.color = "var(--green)"; add.style.fontWeight = "700";
   add.onclick = function () {
     popup.done();
+    if (busyNow()) { return; }
     api("/api/talks/new", {}).then(function (r) { if (r.error) { return toast(r.error); } loadConv(r); });
   };
   popup.box.appendChild(add);
@@ -1162,7 +1173,7 @@ function convRow(t, popup) {
   rn.onclick = function (e) {
     e.stopPropagation(); popup.done();
     inputBox(tr("Rename conversation", "對話改名"), t.title, tr("Rename", "改名")).then(function (v) {
-      if (!v || v === t.title) { return; }
+      if (!v || v === t.title || busyNow()) { return; }
       api("/api/talks/rename", {id: t.id, title: v}).then(function (r) {
         if (r.error) { return toast(r.error); }
         TALKS = r.talks || TALKS; if (t.id === CUR) { $("where").textContent = r.title; }
@@ -1172,7 +1183,7 @@ function convRow(t, popup) {
   rm.onclick = function (e) {
     e.stopPropagation(); popup.done();
     confirmBox(tr("Delete conversation \"", "刪除對話「") + t.title + tr("\"? (Its messages and numbered list go with it; saved folders are not affected.)", "」？（裡面的訊息和編號清單會一起刪掉，存好的資料夾不受影響）") + (t.room ? tr(" Its member goes offline and leaves the room.", "它在房間的成員會先下線並移出房間。") : ""), tr("Delete", "刪除")).then(function (ok) {
-      if (!ok) { return; }
+      if (!ok || busyNow()) { return; }
       api("/api/talks/delete", {id: t.id}).then(function (r) {
         if (r.error) { return toast(r.error); }
         if (t.id === CUR) { loadConv(r); } else { showConv(Object.assign({}, r, {title: $("where").textContent})); }
@@ -1183,7 +1194,7 @@ function convRow(t, popup) {
   item.appendChild(rn); item.appendChild(rm);
   item.onclick = function () {
     popup.done();
-    if (cur) { return; }
+    if (cur || busyNow()) { return; }
     api("/api/talks/switch", {id: t.id}).then(function (r) { if (r.error) { return toast(r.error); } loadConv(r); });
   };
   return item;

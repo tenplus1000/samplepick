@@ -111,6 +111,7 @@ def test_room_member_running_and_windows_closed_on_each_system(os_name, tmp_path
     assert killed == [43]   # the room's own `claude -p` turn is left alone
 
 
+@covers("room_link._program", os=("darwin", "wsl", "linux"))
 @pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
 def test_close_windows_stops_only_claude_and_codex_resuming_that_id(os_name, monkeypatch):
     sid = "qa123"
@@ -157,10 +158,36 @@ def test_find_bin_tries_the_install_places(tmp_path, monkeypatch):
     assert platforms.find_bin("claude") == "/on/path/claude"
 
 
-def test_with_bin_dir():
-    env = platforms.with_bin_dir({"PATH": "/usr/bin"}, "/opt/homebrew/bin/codex")
-    assert env["PATH"].split(os.pathsep) == ["/opt/homebrew/bin", "/usr/bin"]
-    assert platforms.with_bin_dir(env, "/opt/homebrew/bin/claude") == env
+@covers("platforms.with_bin_dir", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_with_bin_dir(os_name):
+    with simulate(os_name):
+        env = platforms.with_bin_dir({"PATH": "/usr/bin"}, "/opt/homebrew/bin/codex")
+        assert env["PATH"].split(os.pathsep) == ["/opt/homebrew/bin", "/usr/bin"]
+        assert platforms.with_bin_dir(env, "/opt/homebrew/bin/claude") == env
+        assert platforms.with_bin_dir({}, "/x/codex") == {"PATH": "/x"}
+
+
+@covers("platforms.has_proc", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_has_proc(os_name, monkeypatch):
+    real = os.path.isdir
+    monkeypatch.setattr(platforms.os.path, "isdir",
+                        lambda p: os_name != "darwin" if p == "/proc/self" else real(p))
+    assert platforms.has_proc() is (os_name != "darwin")
+
+
+@covers("config.libraries", os=("darwin", "wsl", "linux"))
+@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
+def test_libraries_split_like_path(os_name, tmp_path, monkeypatch):
+    import config
+    a, b = tmp_path / "a", tmp_path / "b"
+    with simulate(os_name):
+        monkeypatch.setenv("SAMPLEPICK_LIBRARY", f"{a}{os.pathsep}{b}{os.pathsep}")
+        assert config.libraries() == [a, b]
+        assert config.libraries([f"{b}{os.pathsep}{a}"]) == [b, a]
+    monkeypatch.setattr(config.os, "pathsep", ";")              # Windows: a drive letter has a colon
+    assert len(config.libraries(["C:\\x;D:\\y"])) == 2
 
 
 def test_claude_found_outside_path(tmp_path, monkeypatch):
@@ -183,20 +210,6 @@ def test_ffmpeg_found_outside_path(tmp_path, monkeypatch):
     assert seen[0][0] == "/opt/homebrew/bin/ffmpeg"
 
 
-@covers("platforms.venv_python", os=("darwin", "wsl", "linux"))
-@pytest.mark.parametrize("os_name", ["darwin", "wsl", "linux"])
-def test_venv_python(os_name, tmp_path):
-    with simulate(os_name):
-        assert platforms.venv_python(tmp_path) == tmp_path / "bin" / "python"
-
-
-def test_venv_python_on_windows(tmp_path, monkeypatch):
-    monkeypatch.setattr(platforms, "system", lambda: "windows")
-    assert platforms.venv_python(tmp_path) == tmp_path / "Scripts" / "python.exe"
-
-
-# ---- showing a file in the file manager ----
-
 @covers("samplepick.reveal_command", os=("darwin", "wsl", "linux"))
 @pytest.mark.parametrize("os_name,want", [
     ("darwin", ["open", "-R", "{f}"]),
@@ -217,7 +230,7 @@ def test_explorer_found_on_the_windows_drive_with_a_short_path(tmp_path, monkeyp
     exe = tmp_path / "mnt" / "c" / "Windows" / "explorer.exe"
     exe.parent.mkdir(parents=True)
     exe.write_text("")
-    monkeypatch.setattr(sp, "WINDOWS_EXPLORER", str(tmp_path / "mnt" / "*" / "Windows" / "explorer.exe"))
+    monkeypatch.setattr(sp, "WSL_DRIVES", str(tmp_path / "mnt"))
     monkeypatch.setattr(sp.shutil, "which", lambda n: None)
     monkeypatch.setattr(sp, "to_win", lambda p: "C:\\x\\" + Path(p).name)
     with simulate("wsl"):

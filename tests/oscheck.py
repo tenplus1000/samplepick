@@ -26,9 +26,9 @@ def covers(*names, os):
 
 @contextmanager
 def simulate(os_name):
-    """Pretend to run on one system: platforms.system(), platforms.LINUX (is there a /proc) and sys.platform."""
+    """Pretend to run on one system: platforms.system(), platforms.has_proc() (is there a /proc) and sys.platform."""
     assert os_name in OSES
     with mock.patch.object(platforms, "system", lambda: os_name), \
-            mock.patch.object(platforms, "LINUX", os_name != "darwin"), \
+            mock.patch.object(platforms, "has_proc", lambda: os_name != "darwin"), \
             mock.patch.object(sys, "platform", "darwin" if os_name == "darwin" else "linux"):
         yield

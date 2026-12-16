@@ -678,7 +678,7 @@ def is_wsl() -> bool:
 
 
 # Where WSL mounts the Windows drives; a launcher's short PATH (systemd) leaves out the Windows folders.
-WINDOWS_EXPLORER = "/mnt/*/Windows/explorer.exe"
+WSL_DRIVES = "/mnt"
 
 
 def explorer_exe() -> str | None:
@@ -686,7 +686,7 @@ def explorer_exe() -> str | None:
     drive, None when interop is off or it is nowhere."""
     if shutil.which("explorer.exe"):
         return "explorer.exe"
-    return next(iter(sorted(glob.glob(WINDOWS_EXPLORER))), None)
+    return next(iter(sorted(glob.glob(os.path.join(WSL_DRIVES, "*", "Windows", "explorer.exe")))), None)
 
 
 def reveal_command(target, select: bool, platform: str | None = None, wsl: bool | None = None) -> list[str]:
