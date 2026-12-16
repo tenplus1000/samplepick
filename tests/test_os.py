@@ -102,6 +102,7 @@ def test_room_member_running_and_windows_closed_on_each_system(os_name, tmp_path
     table = {42: ["claude", "-p", "--resume", "abc-1"], 43: ["claude", "--resume", "abc-1"], 44: ["vim"]}
     monkeypatch.setattr(platforms, "args", lambda pid: table.get(int(pid)))
     monkeypatch.setattr(platforms, "all_args", lambda: iter(table.items()))
+    monkeypatch.setattr(room_link.os, "getpid", lambda: 99999)   # not one of the made-up pids
     killed = []
     monkeypatch.setattr(room_link.os, "kill", lambda pid, sig: killed.append(pid))
     with simulate(os_name):
@@ -126,13 +127,18 @@ def test_close_windows_stops_only_claude_and_codex_resuming_that_id(os_name, mon
         10: ["claude", "--resume", "other", sid],                             # resumes another conversation
         11: ["codex", "exec", "resume", sid],                                 # the room's background turn
         12: ["codex", "app-server"],
+        13: ["vim", "codex", "resume", sid],                                  # another program given the name
+        14: ["python3", "codex", "resume", sid],
+        15: ["echo", "claude", "--resume", sid],
+        16: ["/usr/bin/node", "/x/bin/codex", "resume", sid],                 # closed (node runs codex)
     }
     monkeypatch.setattr(platforms, "all_args", lambda: iter(table.items()))
+    monkeypatch.setattr(room_link.os, "getpid", lambda: 99999)
     killed = []
     monkeypatch.setattr(room_link.os, "kill", lambda pid, sig: killed.append(pid))
     with simulate(os_name):
-        assert room_link.close_windows(sid) == 5
-    assert killed == [1, 2, 3, 4, 5]
+        assert room_link.close_windows(sid) == 6
+    assert killed == [1, 2, 3, 4, 5, 16]
 
 
 # ---- install places, virtual environments ----

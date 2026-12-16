@@ -73,17 +73,24 @@ def running(vendor: str, sid: str) -> bool:
     return sid in " ".join(platforms.args(pid) or [])
 
 
+RUNNERS = ("node", "nodejs", "bun", "deno")   # what an npm install of claude / codex runs under
+
+
 def _program(args: list) -> str:
-    """"claude" or "codex" when the command line is one of them (run directly, or as a node / .exe / .cmd
-    entry), else ""."""
-    for a in args[:2]:
+    """"claude" or "codex" when the command line is one of them: run directly, or as the script of a
+    JavaScript runner (an npm install); else ""."""
+    def named(a):
         base = os.path.basename(a)
         stem = base.rsplit(".", 1)[0] if base.endswith((".js", ".mjs", ".cjs", ".exe", ".cmd")) else base
         if stem in ("claude", "codex"):
             return stem
-        if base == "cli.js" and "claude-code" in a:
-            return "claude"
-    return ""
+        return "claude" if base == "cli.js" and "claude-code" in a else ""
+    if not args:
+        return ""
+    if named(args[0]):
+        return named(args[0])
+    runner = os.path.basename(args[0]).removesuffix(".exe")
+    return named(args[1]) if runner in RUNNERS and len(args) > 1 else ""
 
 
 def holds_window(args: list, sid: str) -> bool:
