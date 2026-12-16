@@ -453,8 +453,25 @@ def seed(c: dict, key: str, model: str) -> dict:
             "\n\n---\nDo not run any command now. Reply with one line saying you are ready; from now on you are woken "
             "by messages in the room.")
     session_turn(ag, text, new=True)
+    mark_program_conversation(ag["id"], c)
     ag["seen"] = len(c["messages"])
     return ag
+
+
+def mark_program_conversation(sid: str, c: dict):
+    """The session opened here is fed by this tool (the guide, the page's transcript, room messages), not typed
+    by the user: list it in the conversation-history index's file of such conversations, when there is one
+    (setting program_conversations, default ~/history-search/program-conversations.txt)."""
+    path = Path(os.environ.get("SAMPLEPICK_PROGRAM_CONVERSATIONS") or config.settings().get("program_conversations")
+                or Path.home() / "history-search" / "program-conversations.txt").expanduser()
+    if not sid or not path.is_file():
+        return
+    try:
+        if sid not in path.read_text(encoding="utf-8").split():
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"{sid}  # Sample Pick room member for conversation {c['id']}\n")
+    except OSError:
+        pass
 
 
 def saved_on_disk(ag: dict) -> bool:
@@ -677,7 +694,7 @@ def room_send(cid: str, text: str, name: str = "", selected=(), n=None) -> dict:
     if not c.get("renamed") and sum(m["role"] == "user" for m in c["messages"]) == 1 and sp.title_from(text):
         c["title"] = sp.title_from(text)
     sp.save_conv(c)
-    return {"seq": seq, "messages": [user], "title": c["title"], **since(c["messages"], n)}
+    return {"seq": seq, "messages": [user], "title": c["title"], "waiting": waiting(c), **since(c["messages"], n)}
 
 
 def _tr(en: str, tw: str) -> str:
@@ -717,7 +734,7 @@ def poll(cid: str, n: int) -> dict:
         c["watch"] = keep
         sp.save_conv(c)
     out = {"messages": c["messages"][n:], "count": len(c["messages"]), "agent": public_agent(c.get("agent"), members),
-           "waiting": [w["name"] for w in keep if not w.get("own")], "title": c["title"]}
+           "waiting": waiting(c), "title": c["title"]}
     if cid == sp.current_conv()["id"]:
         out.update(items=sp.with_counts(sp.list_items()), folders=sp.folders(), **notes_state())
     return out
@@ -866,10 +883,17 @@ def notes_state() -> dict:
     return {"notes": sp.get_notes(), "blocked": sp.blocked_list()}
 
 
+def waiting(c: dict) -> list:
+    """Members this conversation still waits on (messages sent to them, not all answered, not timed out)."""
+    return [w["name"] for w in c.get("watch", []) if not w.get("own") and int(w.get("pending", 1)) > 0
+            and time.time() < w.get("until", 0)]
+
+
 def state() -> dict:
     t = load_talk()
+    c = sp.load_conv(t["id"]) or {}
     return {**notes_state(), "id": t["id"], "title": t["title"], "messages": t["messages"], "backend": t["backend"],
-            "model": t["model"], "agent": public_agent(t.get("agent")),
+            "model": t["model"], "agent": public_agent(t.get("agent")), "waiting": waiting(c),
             "items": sp.with_counts(sp.list_items()), "folders": sp.folders(), "talks": sp.list_convs()}
 
 

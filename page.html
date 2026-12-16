@@ -923,12 +923,14 @@ function send() {
   INFLIGHT++;
   function done() { INFLIGHT--; GEN++; }
   if (to) {
-    saveNotes().then(function () { return api("/api/room/send", {id: id, name: MEMBER, text: text, selected: sel, n: n0}); }).then(function (r) {
+    var member = MEMBER;   // fixed now: the pick may change before the answer comes
+    saveNotes().then(function () { return api("/api/room/send", {id: id, name: member, text: text, selected: sel, n: n0}); }).then(function (r) {
       done();
       if (r.error) { return addMsg({role: "error", text: r.error}); }
-      if (id === CUR) { applySince(r, pending); }
+      if (id !== CUR) { return; }   // the page moved to another conversation: it picks this up when it comes back
+      applySince(r, pending);
       if (r.title) { $("where").textContent = r.title; }
-      if (MEMBER && WAITING.indexOf(MEMBER) < 0) { WAITING.push(MEMBER); }
+      WAITING = r.waiting || WAITING;   // the server's watches, not the page's guess
       $("busy").textContent = tr("Sent to the room, waiting for ", "已送到房間，等 ") + to + tr("", " 回");
       $("busy").hidden = false;
       schedulePoll();
@@ -1058,7 +1060,7 @@ function showConv(s) {
 }
 function loadConv(s) {
   if (INLINE_AUDIO) { INLINE_AUDIO.pause(); } INLINE_BAR = null; SELECTED = [];
-  AGENT = s.agent || null; MEMBER = ""; WAITING = []; MODEL = s.model || "";
+  AGENT = s.agent || null; MEMBER = ""; WAITING = s.waiting || []; MODEL = s.model || "";
   MSGCOUNT = (s.messages || []).length;
   setBackend(s.backend || BACKEND);
   showConv(s); setData(s); renderAll(s.messages || []);

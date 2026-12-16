@@ -67,6 +67,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "DATA", tmp_path / "data")
     monkeypatch.setattr(sp, "ROOT", tmp_path / "picks")
     monkeypatch.setattr(room_link, "STATE", tmp_path / "state")
+    (tmp_path / "program.txt").write_text("# program conversations\n")
+    monkeypatch.setenv("SAMPLEPICK_PROGRAM_CONVERSATIONS", str(tmp_path / "program.txt"))
     c1, c2, x1, x2 = (tmp_path / n for n in ("c1", "c2", "x1", "x2"))
     for d in (c1, c2, x1, x2):
         d.mkdir()
@@ -142,6 +144,18 @@ def test_a_conversation_that_talked_goes_in_with_what_it_last_used(env):
     server.chat("a warm piano loop", "c2", model="haiku")
     c = server.to_room(c["id"], "piano", "x1", "gpt-x")   # the page's pick changed, nothing sent since
     assert (c["agent"]["vendor"], c["agent"]["account"], c["agent"]["model"]) == ("claude", "c2", "haiku")
+
+
+def test_opened_session_is_listed_as_a_program_conversation(env):
+    c = server.to_room(sp.new_conv()["id"], "drums", "x2", "")
+    lines = (env["tmp"] / "program.txt").read_text().splitlines()
+    assert lines[1].startswith("thread-1  # ") and c["id"] in lines[1]
+
+
+def test_waiting_survives_a_reload(env):
+    c = sp.new_conv()
+    r = server.room_send(c["id"], "find me a bass", name="helper")
+    assert r["waiting"] == ["helper"] and server.state()["waiting"] == ["helper"]
 
 
 def test_codex_member_file(env):
