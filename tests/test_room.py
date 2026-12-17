@@ -404,9 +404,10 @@ def test_an_offline_member_that_cannot_be_taken_off_again_is_reported(env, monke
             raise room_link.RoomError("exit 1")
         return real(*args, sid=sid)
     monkeypatch.setattr(room_link, "_room", off_fails)
-    with pytest.raises(ValueError, match="online in the room now"):
-        server.change_account(c["id"], "c1", "opus")
+    out = server.change_account(c["id"], "c1", "opus")   # saved, so it comes back as the conversation + a warning
+    assert "online in the room now" in out["warning"] and out["model"] == "opus"
     kept = sp.load_conv(c["id"])                     # the new model is in effect and saved, not lost
+    assert "warning" not in kept                     # the warning is for this answer only
     assert kept["model"] == kept["agent"]["model"] == "opus"
     assert env["fake"].members[sid]["off"] is False and server.public_agent(kept["agent"])["on"] is True
 

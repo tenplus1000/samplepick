@@ -456,7 +456,8 @@ def test_room_commands_are_run_in_one_place_that_checks_how_they_ended():
 
 def test_a_failed_room_step_is_not_swallowed():
     # adopting again and then putting it back off: a failed second step was reported as success. A room step
-    # that fails either raises or is said to the user; only deleting a conversation goes on regardless
+    # that fails either raises or comes back as a warning the page shows; only deleting a conversation goes on
+    # regardless
     tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
     swallowed = []
     for fn in ast.walk(tree):
@@ -465,9 +466,35 @@ def test_a_failed_room_step_is_not_swallowed():
         for node in ast.walk(fn):
             if isinstance(node, ast.Try) and "room_link." in ast.unparse(node.body):
                 for h in node.handlers:
-                    if not any(isinstance(x, ast.Raise) for x in ast.walk(h)):
+                    if not any(isinstance(x, ast.Raise) or isinstance(x, ast.Return) and "warning=" in ast.unparse(x)
+                               for x in ast.walk(h)):
                         swallowed.append(f"{fn.name}:{h.lineno}")
     assert not swallowed, f"a failed room step is dropped: {swallowed}"
+
+
+def test_a_saved_change_is_not_reported_as_a_failure():
+    # the new account was saved and adopted, then putting it back off failed and came back as an error: the page
+    # kept the old account on its button until a reload. Once a function has saved a conversation, what fails
+    # after it comes back with the conversation as a warning, not as an error
+    late = []
+    for fn in ast.walk(ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        saved = False
+        for stmt in fn.body:   # in order: once the change is saved (a save on the function's own path) ...
+            if saved:
+                late += [f"{fn.name}:{n.lineno}" for n in ast.walk(stmt) if isinstance(n, ast.Raise)]
+            if isinstance(stmt, ast.Expr) and ast.unparse(stmt.value).startswith("sp.save_conv("):
+                saved = True
+    assert not late, f"an error after the conversation was saved: {late}"
+    # and the page takes such an answer like a success: takeConv first, the warning after
+    for m in re.finditer(r'api\("/api/talks/account"', SCRIPT):
+        start = SCRIPT.index("function (r)", m.end())
+        body = SCRIPT[start:_close(SCRIPT, SCRIPT.index("{", start))]
+        err = re.search(r"if \(r\.error\) \{([^}]*)\}", body)
+        assert err and "takeConv" not in err.group(1) and "warning" not in err.group(1), body[:200]
+        assert "takeConv(r)" in body and "r.warning" in body and body.index("takeConv(r)") < body.index("r.warning"), \
+            f"an answer with a warning is not taken through takeConv: {body[:200]}"
 
 
 def test_only_a_member_known_to_be_offline_is_moved_or_adopted_again():

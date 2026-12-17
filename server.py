@@ -719,13 +719,13 @@ def change_account(cid: str, key: str, model=None) -> dict:
     c["backend"], c["model"] = ag["account"], ag.get("model") or ""
     sp.save_conv(c)
     if pub.get("room") and (ag["account"], ag.get("model") or "") != old and pub.get("on") is False:
-        # adopting marks it online; it stays off as it was. Saved first: the new account or model is in effect
-        # either way, and if this step fails the page is told it is online now (it learns that from the room)
+        # adopting marks it online; it stays off as it was. The change is saved and in effect either way, so a
+        # failure here comes back with the conversation as a warning (the page takes the change and shows it)
         try:
             room_link.set_online(ag["name"], ag["id"], False)
         except room_link.RoomError as e:
-            raise ValueError(f"{ag['name']} now uses {ag['account']} {ag.get('model') or '(account default)'}, but it "
-                             f"could not be taken offline again, so it is online in the room now: {e}") from e
+            return dict(c, warning=f"{ag['name']} now uses {ag['account']} {ag.get('model') or '(account default)'}, "
+                                   f"but it could not be taken offline again, so it is online in the room now: {e}")
     return c
 
 
@@ -1139,7 +1139,7 @@ class H(BaseHTTPRequestHandler):
                         sp.switch_conv(c["id"])
                 self._json(state() if c["id"] != str(b.get("id") or "") else
                            {"id": c["id"], "backend": c["backend"], "model": c.get("model") or "",
-                            "agent": public_agent(c.get("agent"))})
+                            "agent": public_agent(c.get("agent")), "warning": c.get("warning") or ""})
             elif p == "/api/room/model":
                 with LOCK:
                     self._json(member_model(str(b.get("name") or ""), str(b.get("model") or "")))

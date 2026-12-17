@@ -833,10 +833,10 @@ function pickAccount(key) {
     if (!ok) { return; }
     // the model the account menu showed beside it is the one it goes on with
     return api("/api/talks/account", {id: CUR, backend: key, model: modelOf(key)}).then(function (r) {
-      if (r.error) { toast(r.error); return pollRoom(); }   // part of it may have happened: show where it is now
+      if (r.error) { toast(r.error); return pollRoom(); }   // nothing was saved: it stays as it was (the room read again)
       if (r.id !== CUR) { loadConv(r); refreshTalks(); toast(tr("New conversation with ", "已用 ") + key + tr("", " 開新對話")); return; }
-      MEMBER = ""; takeConv(r);
-      if (AGENT) { toast(tr("Now continues with ", "接下來用 ") + key + tr("", " 接著")); }
+      MEMBER = ""; takeConv(r);   // saved on the server: taken even when a later room step failed (r.warning)
+      if (r.warning) { toast(r.warning); } else if (AGENT) { toast(tr("Now continues with ", "接下來用 ") + key + tr("", " 接著")); }
     });
   }).catch(function (e) { toast(tr("Connection failed: ", "連線失敗：") + e.message); });
 }
@@ -880,9 +880,9 @@ $("model-btn").onclick = function () {
       // this conversation: its model changes (a session resumes with it, a member is adopted again); only once
       // the server did it does the page show it
       api("/api/talks/account", {id: CUR, backend: mem ? AGENT.account : BACKEND, model: m.id}).then(function (r) {
-        if (r.error) { toast(r.error); return pollRoom(); }   // part of it may have happened: show where it is now
-        takeConv(r);
-        if (mem) { toast(mem.name + tr(" now uses ", " 改用 ") + modelLabel(r.backend, r.model)); }
+        if (r.error) { toast(r.error); return pollRoom(); }   // nothing was saved: it stays as it was (the room read again)
+        takeConv(r);   // saved on the server: taken even when a later room step failed (r.warning)
+        if (r.warning) { toast(r.warning); } else if (mem) { toast(mem.name + tr(" now uses ", " 改用 ") + modelLabel(r.backend, r.model)); }
       }).catch(function (e) { toast(tr("Connection failed: ", "連線失敗：") + e.message); });
     };
     p.box.appendChild(it);
