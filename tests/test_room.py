@@ -22,7 +22,9 @@ class FakeRoom:
 
     def room(self):
         return {"id": "R1", "name": "test room",
-                "members": [{"name": m["name"], "kind": m["kind"], "online": True, "off": m["off"], "session": s}
+                "members": [{"name": m["name"], "kind": m["kind"], "online": True, "off": m["off"], "session": s,
+                             "account": self.adopted.get(s, {}).get("account", ""),
+                             "model": self.adopted.get(s, {}).get("model", ""), "background": s in self.adopted}
                             for s, m in self.members.items()]}
 
     def send(self, name, text, via=""):
@@ -55,6 +57,10 @@ class FakeRoom:
             # like the rooms server: coming back keeps the off mark it left with
             self.members[sid] = {"name": args[args.index("--name") + 1], "kind": args[args.index("--kind") + 1],
                                  "off": self.left.pop(sid, False)}
+        elif args[0] == "model":
+            if sid not in self.adopted:
+                raise room_link.RoomError("opened in its own window: change it there (/model)")
+            self.adopted[sid]["model"] = "" if args[2] == "default" else args[2]
         elif args[0] in ("on", "off"):
             self.members[sid]["off"] = args[0] == "off"
         elif args[0] == "move":
@@ -330,3 +336,36 @@ def test_account_name_is_the_rooms_name_for_that_folder(tmp_path, monkeypatch):
     assert room_link.account_name("codex", tmp_path / ".codex-two", "fb") == "x2"
     assert room_link.account_name("codex", Path.home() / ".codex", "fb") == "x1"        # the default login
     assert room_link.account_name("claude", tmp_path / ".codex-two", "fb") == "fb"     # not a Claude folder
+
+
+def test_the_model_of_another_member_is_changed_by_the_rooms_tool(env, monkeypatch):
+    listed = server.account_list
+    monkeypatch.setattr(server, "account_list", lambda: [dict(a, ok=True) for a in listed()])   # all signed in
+    c = sp.new_conv()
+    server.chat("a warm piano loop", "c2", model="")
+    c = server.to_room(c["id"], "keys")
+    sp.new_conv()                                   # the page is on another conversation now
+    env["fake"].members["win-1"] = {"name": "window", "kind": "claude", "off": False}   # opened in a window
+    room = server.agents_state()["room"]
+    keys = next(m for m in room["members"] if m["name"] == "keys")
+    assert (keys["background"], keys["account_key"]) == (True, "c2")
+    assert next(m for m in room["members"] if m["name"] == "window")["background"] is False
+    assert server.member_model("keys", "opus") == {"name": "keys", "model": "opus"}
+    assert env["fake"].calls[-1] == (("model", "keys", "opus", "--room", "R1"), "")
+    assert env["fake"].adopted[c["agent"]["id"]]["model"] == "opus"
+    again = sp.load_conv(c["id"])                    # the page's own record of it follows
+    assert again["agent"]["model"] == again["model"] == "opus"
+    server.member_model("keys", "")                  # back to the account's default
+    assert env["fake"].calls[-1][0][2] == "default"
+    with pytest.raises(ValueError, match="window"):
+        server.member_model("window", "opus")
+    with pytest.raises(ValueError, match="no member"):
+        server.member_model("nobody", "opus")
+
+
+def test_a_member_on_an_account_known_by_the_rooms_name_maps_to_that_account(env, monkeypatch):
+    accts = [{"key": "x1", "vendor": "codex"}, {"key": "x2", "vendor": "codex"}]
+    monkeypatch.setattr(room_link, "rooms_env", lambda: {"ROOMS_CODEX_HOMES": f"shared={env['tmp'] / 'x2'}"})
+    assert server.member_account({"kind": "codex", "account": "shared"}, accts) == "x2"
+    assert server.member_account({"kind": "codex", "account": "elsewhere"}, accts) == "x1"
+    assert server.member_account({"kind": "claude", "account": "shared"}, accts) == ""

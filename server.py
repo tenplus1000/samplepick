@@ -815,9 +815,40 @@ def leave_room(cid: str):
                 pass
 
 
+def member_account(member: dict, accts: list) -> str:
+    """The account here (key) a room member runs on: the one the rooms server knows by the member's account
+    name, else the first of its vendor; '' when none is signed in."""
+    same = [a for a in accts if a["vendor"] == member.get("kind")]
+    named = [a for a in same if room_link.account_name(a["vendor"], account(a["key"])["home"], a["key"]) == member.get("account")]
+    return (named or same or [{"key": ""}])[0]["key"]
+
+
 def agents_state() -> dict:
-    return {"accounts": [a for a in account_list() if a["ok"]], "room": room_bridge.room(),
-            "warnings": account_warnings()}
+    accts = [a for a in account_list() if a["ok"]]
+    r = room_bridge.room()
+    for m in (r or {}).get("members", []):
+        m["account_key"] = member_account(m, accts)
+    return {"accounts": accts, "room": r, "warnings": account_warnings()}
+
+
+def member_model(name: str, model: str) -> dict:
+    """The model button with a room member picked: change that member's model (`room model`); a conversation
+    of this page that is that member keeps the new model too."""
+    r = room_bridge.room()
+    m = next((x for x in (r or {}).get("members", []) if x["name"] == name), None)
+    if not m:
+        raise ValueError(f"the room has no member called {name}")
+    if not m["background"]:
+        raise ValueError(f"{name} is a conversation someone opened in a window: pick its model there (/model)")
+    room_link.set_model(name, r["id"], model)
+    for t in sp.list_convs():
+        c = sp.load_conv(t["id"])
+        ag = (c or {}).get("agent") or {}
+        if ag.get("id") == m["session"]:
+            ag["model"] = model
+            c["model"] = model
+            sp.save_conv(c)
+    return {"name": name, "model": model}
 
 
 # ---- actions ----
@@ -1097,6 +1128,9 @@ class H(BaseHTTPRequestHandler):
                 self._json(state() if c["id"] != str(b.get("id") or "") else
                            {"id": c["id"], "backend": c["backend"], "model": c.get("model") or "",
                             "agent": public_agent(c.get("agent"))})
+            elif p == "/api/room/model":
+                with LOCK:
+                    self._json(member_model(str(b.get("name") or ""), str(b.get("model") or "")))
             elif p == "/api/room/send":
                 with ROOM_LOCK:
                     self._json(room_send(str(b.get("id") or ""), str(b.get("text") or ""), str(b.get("name") or ""),

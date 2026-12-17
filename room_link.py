@@ -159,5 +159,11 @@ def set_online(name: str, sid: str, on: bool, room: str = ""):
         _room("on" if on else "off", name, sid=sid)
 
 
+def set_model(name: str, room: str, model: str):
+    """Change the model a background member of the room answers with from its next turn ('' = the account's
+    default). The rooms server refuses for a conversation someone opened in a window."""
+    _room("model", name, model or "default", "--room", room)
+
+
 def move_out(name: str, sid: str):
     _room("move", name, "none", sid=sid)

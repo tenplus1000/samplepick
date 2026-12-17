@@ -270,11 +270,13 @@
 
   /* ── this page's own small parts (only the tokens above) ── */
   .bar button.on { color:var(--cyan); }
-  .accts { display:inline-flex; gap:.4rem; flex-wrap:wrap; }
+  .bar .pick { max-width:10rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar .pick:disabled { opacity:.4; cursor:default; }
+  .usel-item.off { opacity:.4; cursor:default; }
+  .usel-item.off:hover { background:none; color:inherit; }
   .room-chip { display:inline-flex; align-items:center; gap:.35rem; font-size:.72rem; color:var(--green);
                border:1px solid var(--green-dim); border-radius:var(--r-pill); padding:.1rem .2rem .1rem .6rem; white-space:nowrap; }
   .room-chip.off { color:var(--amber); border-color:rgba(255,180,84,.35); }
-  #room-btn.on { color:var(--green); border-color:var(--green); }
   .usel-sec { padding:.35rem .7rem .15rem; font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); }
   .usel-item .dot { display:inline-block; width:.5rem; height:.5rem; border-radius:50%; background:var(--faint); margin-right:.45rem; }
   .usel-item .dot.live { background:var(--green); box-shadow:0 0 6px var(--green); }
@@ -310,9 +312,9 @@
     <span class="where" id="where"></span>
     <span class="room-chip" id="room-chip" hidden><span id="room-chip-t"></span><button id="room-on" class="mini" type="button"></button></span>
     <span class="sp"></span>
-    <span class="accts" id="accts"></span>
-    <button id="model-btn" class="usel-btn" type="button" title="Model">— ▾</button>
-    <button id="room-btn" type="button" title="Talk to a member of the room" hidden>Room ▾</button>
+    <button id="acct-btn" class="pick" type="button" title="Which account answers">— ▾</button>
+    <button id="model-btn" class="pick" type="button" title="Which model this account uses">— ▾</button>
+    <button id="member-btn" class="pick" type="button" title="Talk to a member of the room" hidden>Room members ▾</button>
     <button id="conv-btn" type="button" title="Switch or start a conversation">Chats ▾</button>
     <button id="open-right" class="mobile-open" type="button">Folders / notes</button>
   </div>
@@ -694,7 +696,7 @@ function scrollEnd() { var c = $("chatlog"); c.scrollTop = c.scrollHeight; }
 // none of it may happen while a chat or a send to the room is out (its answer would land in the wrong place).
 function busyNow() {
   if (!BUSY && !INFLIGHT) { return false; }
-  toast(tr("Busy, wait a moment", "正在處理，等一下"));
+  toast(tr("It is still answering, wait until it is done", "它還在回，等回完再換"));
   return true;
 }
 function setBusy(b) { BUSY = b; $("busy").hidden = !b; $("bSend").disabled = b; if (b) { scrollEnd(); } }
@@ -707,33 +709,68 @@ function modelLabel(key, id) {
   return m ? m.label : (id || (a && a.default) || "—");
 }
 function renderAccounts() {
-  var box = $("accts"); box.innerHTML = "";
-  ACCOUNTS.forEach(function (a) {
-    var b = mk("button", "", a.label); b.type = "button"; b.setAttribute("data-be", a.key);
-    b.onclick = function () { pickAccount(a.key); };
-    box.appendChild(b);
-  });
-  $("room-btn").hidden = !ROOM.id;
+  $("member-btn").hidden = !ROOM.id;
   setBackend(BACKEND);
+}
+// The member answering: one picked from the room, or this conversation itself once it is in the room.
+function member() {
+  if (MEMBER) { return {name: MEMBER, own: false}; }
+  return inRoom() ? {name: AGENT.name, own: true} : null;
+}
+// Whether an account may be picked now, and why not: a conversation online in the room keeps its vendor.
+function acctBlocked(key) {
+  var live = inRoom() && AGENT.on !== false;
+  return live && vendorOf(key) !== AGENT.vendor ? tr("It is online in the room: take it offline to change the vendor", "它在房間裡上線中：先讓它下線才能換廠商") : "";
+}
+// The model a member answers with, and whether this page may change it.
+function memberModel(m) {
+  if (m.own) {
+    var a = acct(AGENT.account);
+    return {text: AGENT.model ? modelLabel(AGENT.account, AGENT.model) : tr("Account default", "帳號預設"),
+            can: !!(a && a.models.length), models: a ? a.models : [], id: AGENT.model || "", def: a ? a.default : "",
+            why: tr("This computer has no model list for its account", "這台電腦沒有它那個帳號的模型清單")};
+  }
+  var info = (ROOM.members || []).filter(function (x) { return x.name === m.name; })[0] || {};
+  var ma = acct(info.account_key || "");
+  var text = info.model ? (ma ? modelLabel(ma.key, info.model) : info.model) : tr("Account default", "帳號預設");
+  if (!info.background) {
+    return {text: tr("Pick in its own window", "在它自己的視窗裡選"), can: false, models: [], id: "",
+            why: tr(m.name + " was opened in its own window: change its model there (/model)", m.name + " 是自己開視窗的對話：在它的視窗裡換模型（/model）")};
+  }
+  if (!ma || !ma.models.length) {
+    return {text: text, can: false, models: [], id: info.model || "", why: tr("This computer has no model list for its account", "這台電腦沒有它那個帳號的模型清單")};
+  }
+  return {text: text, can: true, models: ma.models, id: info.model || "", def: ma.default, why: ""};
 }
 function setBackend(b) {
   if (ACCOUNTS.length && !acct(b)) { b = ACCOUNTS[0].key; }
   BACKEND = b;
-  var a = acct(b);
+  var a = acct(b), mem = member();
   if (a && (!MODEL || !a.models.some(function (m) { return m.id === MODEL; }))) { MODEL = a.models.some(function (m) { return m.id === a.default; }) ? a.default : (a.models[0] || {}).id || ""; }
-  var live = inRoom() && AGENT.on !== false;
-  document.querySelectorAll("[data-be]").forEach(function (el) {
-    var key = el.getAttribute("data-be"), on = key === b && !MEMBER;
-    el.classList.toggle("glow-cyan", on); el.classList.toggle("on", on);
-    el.disabled = live && vendorOf(key) !== AGENT.vendor;
-    el.title = el.disabled ? tr("It is online in the room: take it offline to change the vendor", "它在房間裡上線中：先讓它下線才能換廠商")
-      : AGENT ? tr("Continue this same conversation with this account", "用這個帳號接著同一段對話")
-      : tr("Answers with this account; each message carries the whole conversation (not in the room)", "用這個帳號回；每次帶整段對話問一次（沒進房）");
-  });
-  $("model-btn").textContent = modelLabel(b, MODEL) + " ▾";
-  $("model-btn").disabled = !!MEMBER || !a || !a.models.length;
-  $("room-btn").textContent = MEMBER ? "@" + MEMBER + " ▾" : tr("Room ▾", "房間成員 ▾");
-  $("room-btn").classList.toggle("on", !!MEMBER);
+  var ab = $("acct-btn");
+  ab.textContent = a ? a.label + " ▾" : tr("No account", "沒有可用的帳號");
+  ab.disabled = !ACCOUNTS.length;
+  ab.classList.toggle("on", !mem && !!a); ab.classList.toggle("glow-cyan", !mem && !!a);
+  ab.title = MEMBER ? tr("Answer with an account again (not the room member)", "改用自己的帳號回（不找房間成員）")
+    : AGENT ? tr("Continue this same conversation with this account", "用這個帳號接著同一段對話")
+    : tr("Answers with this account; each message carries the whole conversation (not in the room)", "用這個帳號回；每次帶整段對話問一次（沒進房）");
+  var mb = $("model-btn");
+  if (mem) {
+    var mm = memberModel(mem);
+    mb.textContent = mm.text + " ▾";
+    mb.disabled = !mm.can;
+    mb.title = mm.can ? tr("Change the model " + mem.name + " uses", "換 " + mem.name + " 用的模型") : mm.why;
+  } else {
+    mb.textContent = (a ? modelLabel(b, MODEL) : tr("Model", "模型")) + " ▾";
+    mb.disabled = !a || !a.models.length;
+    mb.title = tr("Which model this account uses", "這個帳號用哪個模型");
+  }
+  mb.classList.toggle("on", !!mem || !!a); mb.classList.toggle("glow-cyan", !!mem || !!a);
+  var rb = $("member-btn");
+  rb.textContent = mem ? "@" + mem.name + " ▾" : tr("Room members ▾", "房間成員 ▾");
+  rb.classList.toggle("on", !!mem); rb.classList.toggle("glow-cyan", !!mem);
+  rb.title = mem ? tr("The room's " + mem.name + ": has its own context", "房間裡的 " + mem.name + "：有自己的上下文")
+    : tr("Talk to a member of " + (ROOM.name || ROOM.id || "the room"), "改找 " + (ROOM.name || ROOM.id || "房間") + " 裡的成員");
   renderRoomChip();
 }
 function renderRoomChip() {
@@ -747,8 +784,9 @@ function renderRoomChip() {
 }
 function pickAccount(key) {
   if (busyNow()) { return; }
-  MEMBER = "";
   if (!acct(key)) { return toast(tr("No such account: ", "沒有這個帳號：") + key); }
+  if (acctBlocked(key)) { return toast(acctBlocked(key)); }
+  MEMBER = "";
   if (!AGENT) { setBackend(key); return; }
   var other = vendorOf(key) !== AGENT.vendor;
   if (!other && key === BACKEND) { setBackend(key); return; }
@@ -768,19 +806,47 @@ function pickAccount(key) {
     });
   });
 }
+$("acct-btn").onclick = function () {
+  if (!ACCOUNTS.length || busyNow()) { return; }
+  var p = openPopupMenu($("acct-btn"));
+  ACCOUNTS.forEach(function (a) {
+    var why = acctBlocked(a.key), on = a.key === BACKEND && !MEMBER;
+    var it = mk("div", "usel-item" + (on ? " on" : "") + (why ? " off" : ""));
+    it.setAttribute("data-acct", a.key);
+    it.appendChild(document.createTextNode(a.label));
+    it.appendChild(mk("span", "sub", why || modelLabel(a.key, a.key === BACKEND ? MODEL : a.default)));
+    if (why) { it.title = why; }
+    it.onclick = function () { if (why) { return; } p.done(); pickAccount(a.key); };
+    p.box.appendChild(it);
+  });
+};
 $("model-btn").onclick = function () {
-  var a = acct(BACKEND);
-  if (!a || MEMBER || busyNow()) { return; }
+  if (busyNow()) { return; }
+  var mem = member(), a = acct(BACKEND);
+  var mm = mem ? memberModel(mem) : null;
+  if (mem ? !mm.can : !a) { return; }
+  var list = mem ? mm.models : a.models, cur = mem ? mm.id : MODEL, def = mem ? mm.def : a.default;
   var p = openPopupMenu($("model-btn"));
-  a.models.forEach(function (m) {
-    var it = mk("div", "usel-item" + (m.id === MODEL ? " on" : ""), m.label + (m.id === a.default ? tr(" (default)", "（預設）") : ""));
+  list.forEach(function (m) {
+    var it = mk("div", "usel-item" + (m.id === cur ? " on" : ""), m.label + (m.id === def ? tr(" (default)", "（預設）") : ""));
     it.onclick = function () {
       p.done();
       if (busyNow()) { return; }
+      if (mem && !mem.own) {
+        // another member of the room: the rooms server resumes it with this model from its next turn
+        api("/api/room/model", {name: mem.name, model: m.id}).then(function (r) {
+          if (r.error) { return toast(r.error); }
+          toast(tr(mem.name + " now uses " + m.label + ", from its next turn", mem.name + " 改用 " + m.label + "，下一輪開始用"));
+          loadAgents();
+        });
+        return;
+      }
       if (!AGENT) { MODEL = m.id; setBackend(BACKEND); return; }
-      api("/api/talks/account", {id: CUR, backend: BACKEND, model: m.id}).then(function (r) {
+      // this conversation (in the room or not): the server resumes it with the model, re-adopting a member
+      api("/api/talks/account", {id: CUR, backend: mem ? AGENT.account : BACKEND, model: m.id}).then(function (r) {
         if (r.error) { return toast(r.error); }
         AGENT = r.agent; MODEL = r.model; setBackend(r.backend);
+        if (mem) { toast(mem.name + tr(" now uses ", " 改用 ") + modelLabel(r.backend, r.model)); }
       });
     };
     p.box.appendChild(it);
@@ -794,21 +860,22 @@ function loadAgents() {
     renderAccounts();
   });
 }
-$("room-btn").onclick = function () {
+$("member-btn").onclick = function () {
   if (busyNow()) { return; }
   loadAgents().then(function () {
-    var p = openPopupMenu($("room-btn"));
+    var p = openPopupMenu($("member-btn"));
     p.box.appendChild(mk("div", "usel-sec", (ROOM.id || "") + " " + (ROOM.name || "")));
-    var none = mk("div", "usel-item" + (MEMBER ? "" : " on"), inRoom() ? tr("Its own member @", "這段對話自己的成員 @") + AGENT.name : tr("(none: answer with the account)", "（不選：用帳號回）"));
-    none.onclick = function () { p.done(); if (busyNow()) { return; } MEMBER = ""; setBackend(BACKEND); };
-    p.box.appendChild(none);
+    var mem = member();
+    if (!(ROOM.members || []).length) { p.box.appendChild(mk("div", "usel-item off", tr("No members in the room", "房間裡沒有成員"))); return; }
     (ROOM.members || []).forEach(function (m) {
-      if (inRoom() && m.name === AGENT.name) { return; }
-      var it = mk("div", "usel-item" + (m.name === MEMBER ? " on" : ""));
-      var dot = mk("span", "dot" + (m.online && !m.off ? " live" : "")); it.appendChild(dot);
+      var own = inRoom() && m.name === AGENT.name;
+      var it = mk("div", "usel-item" + (mem && mem.name === m.name ? " on" : ""));
+      it.setAttribute("data-member", m.name);
+      it.appendChild(mk("span", "dot" + (m.online && !m.off ? " live" : "")));
       it.appendChild(document.createTextNode(m.name));
-      if (m.off) { it.appendChild(mk("span", "sub", tr("offline", "下線"))); }
-      it.onclick = function () { p.done(); if (busyNow()) { return; } MEMBER = m.name; setBackend(BACKEND); };
+      if (own) { it.appendChild(mk("span", "sub", tr("this conversation", "這段對話"))); }
+      else if (m.off) { it.appendChild(mk("span", "sub", tr("offline, messages wait", "下線中，訊息會留著"))); }
+      it.onclick = function () { p.done(); if (busyNow()) { return; } MEMBER = own ? "" : m.name; setBackend(BACKEND); };
       p.box.appendChild(it);
     });
   });

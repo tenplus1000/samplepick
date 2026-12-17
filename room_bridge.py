@@ -64,7 +64,9 @@ def room_id() -> str:
 
 
 def room() -> dict:
-    """{id, name, members: [{name, kind, online, off, session}]}, or {} when there is no room."""
+    """{id, name, members: [{name, kind, online, off, session, account, model, background}]}, or {} when there
+    is no room. account: the rooms server's name for the login; model '' = that account's default; background:
+    resumed by the rooms server (its model can be changed with `room model`), not a window someone opened."""
     rid = room_id()
     if not rid:
         return {}
@@ -74,7 +76,9 @@ def room() -> dict:
         return {}
     return {"id": rid, "name": r.get("name", ""),
             "members": [{"name": m["name"], "kind": m.get("kind", ""), "online": bool(m.get("online")),
-                         "off": bool(m.get("off")), "session": m.get("session", "")}
+                         "off": bool(m.get("off")), "session": m.get("session", ""),
+                         "account": m.get("account") or "", "model": m.get("model") or "",
+                         "background": bool(m.get("background"))}
                         for m in r.get("members", [])]}
 
 

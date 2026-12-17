@@ -180,7 +180,7 @@ ENTRY = re.compile(r"^(?:async )?function (\w+)\([^)]*\)\s*\{"                  
                    r"|((?:[\w$]+|\$\([^)]*\))\.on\w+)\s*=\s*function\s*\([^)]*\)\s*\{"   # a handler, at any depth
                    r"|addEventListener\(\s*[\"'](\w+)[\"']\s*,\s*function\s*\([^)]*\)\s*\{", re.M)
 # changing who answers, which conversation is shown, or the conversation on the server
-SWITCH = re.compile(r"""\b(MEMBER|MODEL|BACKEND)\s*=[^=]|api\(\s*"/api/(talks/(new|switch|delete|rename|account|online|to-room)|chat|room/send)\b""")
+SWITCH = re.compile(r"""\b(MEMBER|MODEL|BACKEND)\s*=[^=]|api\(\s*"/api/(talks/(new|switch|delete|rename|account|online|to-room)|chat|room/(send|model))\b""")
 # helpers only called from entries that check (or with the server's own answer)
 NOT_AN_ENTRY = {"busyNow", "setBackend", "loadConv"}
 
@@ -302,3 +302,46 @@ def test_rewriting_older_settings_loses_no_account_or_name(tmp_path, monkeypatch
         monkeypatch.delenv(f"SAMPLEPICK_{vendor.upper()}_HOMES", raising=False)
     assert {n: where(n) for n in kept} == kept
     assert server.account_warnings() == []
+
+
+# ---- the page: who answers is picked with three buttons (the same as highflowlab's agent window) ----
+
+PICKERS = ("acct-btn", "model-btn", "member-btn")
+
+
+def test_one_button_each_for_account_model_and_member():
+    # one button per account side by side was replaced by an account button whose menu lists them; nothing on
+    # the page may make a button for each account (or each model, or each member) again: those go in the menus
+    for pid in PICKERS:
+        assert len(re.findall(rf'id="{pid}"', PAGE)) == 1, f"#{pid} should be on the page once"
+    loops = re.compile(r"\b(ACCOUNTS|\w*\.models|\w*\.members|ROOM\.members)\)?\.(forEach|map)\(\s*function\s*\([^)]*\)\s*\{")
+    bad = []
+    for m in loops.finditer(SCRIPT):
+        body = SCRIPT[m.end() - 1:_close(SCRIPT, m.end() - 1)]
+        if re.search(r"""mk\(\s*["']button["']|createElement\(\s*["']button["']|<button""", body):
+            bad.append(f"page.html:{PAGE[:PAGE.index(SCRIPT)].count(chr(10)) + SCRIPT[:m.start()].count(chr(10)) + 1}")
+    assert not bad, f"a button made for each account / model / member (list them in the picker's menu): {bad}"
+
+
+def test_pickers_open_their_menus_and_wait_while_an_answer_is_out():
+    handlers = dict((n.split("@")[0], b) for n, b in page_entries())
+    for pid in PICKERS:
+        body = handlers.get(f'$("{pid}").onclick')
+        assert body, f"#{pid} has no click handler"
+        assert "busyNow()" in body and "openPopupMenu(" in body, f"#{pid} should check busyNow and open a menu"
+
+
+def test_the_picker_table_lists_every_button():
+    table = (ROOT / "docs" / "pickers.md").read_text(encoding="utf-8")
+    for word in ("Account button", "Model button", "Member button"):
+        assert word in table, f"docs/pickers.md does not describe the {word}"
+
+
+def test_the_picker_table_is_the_same_in_highflowlab():
+    tools = _highflowlab_tools()
+    if tools is None:
+        pytest.skip("no highflowlab checkout on this computer")
+    theirs = tools.parent / "docs" / "pickers.md"
+    assert theirs.is_file(), f"{theirs} is missing: the two tools share one table"
+    assert theirs.read_text(encoding="utf-8") == (ROOT / "docs" / "pickers.md").read_text(encoding="utf-8"), \
+        "docs/pickers.md differs from highflowlab's: the two pages follow one table, change both"
