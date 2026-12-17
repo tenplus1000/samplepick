@@ -367,5 +367,61 @@ def test_a_member_on_an_account_known_by_the_rooms_name_maps_to_that_account(env
     accts = [{"key": "x1", "vendor": "codex"}, {"key": "x2", "vendor": "codex"}]
     monkeypatch.setattr(room_link, "rooms_env", lambda: {"ROOMS_CODEX_HOMES": f"shared={env['tmp'] / 'x2'}"})
     assert server.member_account({"kind": "codex", "account": "shared"}, accts) == "x2"
-    assert server.member_account({"kind": "codex", "account": "elsewhere"}, accts) == "x1"
+    # a login that is none of this page's accounts: no borrowing the first of its vendor (the page greys the
+    # model button and says why, instead of offering another account's models)
+    assert server.member_account({"kind": "codex", "account": "elsewhere"}, accts) == ""
+    assert server.member_account({"kind": "codex", "account": ""}, accts) == ""
     assert server.member_account({"kind": "claude", "account": "shared"}, accts) == ""
+
+
+@pytest.mark.parametrize("change", [{"model": "opus"}, {"key": "c2"}, {"key": "c2", "model": "haiku"}])
+def test_an_offline_member_stays_offline_after_a_new_model_or_account(env, change):
+    # adopting again (to take the new model or account) marks a member online; one that was off goes back off,
+    # one that was on is only adopted
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "sonnet")
+    sid = c["agent"]["id"]
+    server.set_online(c["id"], False)
+    n = len(env["fake"].calls)
+    out = server.change_account(c["id"], change.get("key", "c1"), change.get("model"))
+    assert [x[0][0] for x in env["fake"].calls[n:] if x[0][0] in ("adopt", "on", "off")] == ["adopt", "off"]
+    assert env["fake"].members[sid]["off"] is True
+    assert server.public_agent(out["agent"])["on"] is False
+    server.set_online(c["id"], True)
+    n = len(env["fake"].calls)
+    server.change_account(c["id"], "c1", "haiku")
+    assert [x[0][0] for x in env["fake"].calls[n:] if x[0][0] in ("adopt", "on", "off")] == ["adopt"]
+    assert env["fake"].members[sid]["off"] is False
+
+
+def test_an_offline_member_that_cannot_be_taken_off_again_is_reported(env, monkeypatch):
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "sonnet")
+    sid = c["agent"]["id"]
+    server.set_online(c["id"], False)
+    real = env["fake"].room_cmd
+
+    def off_fails(*args, sid=""):
+        if args[0] == "off":
+            raise room_link.RoomError("exit 1")
+        return real(*args, sid=sid)
+    monkeypatch.setattr(room_link, "_room", off_fails)
+    with pytest.raises(ValueError, match="online in the room now"):
+        server.change_account(c["id"], "c1", "opus")
+    kept = sp.load_conv(c["id"])                     # the new model is in effect and saved, not lost
+    assert kept["model"] == kept["agent"]["model"] == "opus"
+    assert env["fake"].members[sid]["off"] is False and server.public_agent(kept["agent"])["on"] is True
+
+
+@pytest.mark.parametrize("off", [False, True])
+@pytest.mark.parametrize("change", [("x1", None), ("c2", None), ("c1", "opus")])
+def test_nothing_changes_while_the_room_cannot_say_where_a_member_is(env, monkeypatch, off, change):
+    # online, offline or unknown: only a member known to be offline may be moved out, and adopting again (which
+    # may need putting it back off) needs to know too. The rooms server not answering is unknown, not offline
+    c = server.to_room(sp.new_conv()["id"], "keys", "c1", "sonnet")
+    if off:
+        server.set_online(c["id"], False)
+    before = json.dumps(sp.load_conv(c["id"]), sort_keys=True)
+    n = len(env["fake"].calls)
+    monkeypatch.setattr(server.room_bridge, "room", lambda: {})
+    with pytest.raises(ValueError, match="cannot tell whether keys is online"):
+        server.change_account(c["id"], *change)
+    assert env["fake"].calls[n:] == [] and json.dumps(sp.load_conv(c["id"]), sort_keys=True) == before

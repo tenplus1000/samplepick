@@ -180,9 +180,9 @@ ENTRY = re.compile(r"^(?:async )?function (\w+)\([^)]*\)\s*\{"                  
                    r"|((?:[\w$]+|\$\([^)]*\))\.on\w+)\s*=\s*function\s*\([^)]*\)\s*\{"   # a handler, at any depth
                    r"|addEventListener\(\s*[\"'](\w+)[\"']\s*,\s*function\s*\([^)]*\)\s*\{", re.M)
 # changing who answers, which conversation is shown, or the conversation on the server
-SWITCH = re.compile(r"""\b(MEMBER|MODEL|BACKEND)\s*=[^=]|api\(\s*"/api/(talks/(new|switch|delete|rename|account|online|to-room)|chat|room/(send|model))\b""")
+SWITCH = re.compile(r"""\b(MEMBER|BACKEND)\s*=[^=]|\bsetPick\(|api\(\s*"/api/(talks/(new|switch|delete|rename|account|online|to-room)|chat|room/(send|model))\b""")
 # helpers only called from entries that check (or with the server's own answer)
-NOT_AN_ENTRY = {"busyNow", "setBackend", "loadConv"}
+NOT_AN_ENTRY = {"busyNow", "setBackend", "loadConv", "setPick", "takeConv"}
 
 
 def page_entries():
@@ -345,3 +345,136 @@ def test_the_picker_table_is_the_same_in_highflowlab():
     assert theirs.is_file(), f"{theirs} is missing: the two tools share one table"
     assert theirs.read_text(encoding="utf-8") == (ROOT / "docs" / "pickers.md").read_text(encoding="utf-8"), \
         "docs/pickers.md differs from highflowlab's: the two pages follow one table, change both"
+
+
+# ---- the page: which model an account answers with is said in one place ----
+
+def _entry(name):
+    return next(b for n, b in page_entries() if n.split("@")[0] == name)
+
+
+def test_one_function_says_which_model_an_account_uses():
+    # the account menu said one model, the model button another and the chat sent a third: each read its own
+    # variable. modelOf is the only reader of what was picked and of the conversation's model; everything
+    # that shows or sends an account's model asks it
+    assert not re.search(r"\bMODEL\b", SCRIPT), "a page-wide MODEL is back: ask modelOf(key)"
+    owners = {"modelOf": _entry("modelOf"), "setPick": _entry("setPick")}
+    rest = SCRIPT
+    for body in owners.values():
+        rest = rest.replace(body, "")
+    rest = re.sub(r"var PICKS = .*", "", rest)
+    assert not re.search(r"\bPICKS\b", rest), "the picked models are read outside modelOf / setPick"
+    assert not re.search(r"\bAGENT\.model\b", rest.replace(owners["modelOf"], "")), \
+        "the conversation's model is read outside modelOf"
+    assert not re.search(r"modelLabel\([^,]+,\s*[\w.]*\.default\)", SCRIPT), "an account's model shown as its default"
+    sent = re.findall(r"""api\(\s*"[^"]+",\s*\{[^}]*\bmodel:\s*([^,}]+)""", SCRIPT)
+    assert len(sent) >= 4, sent
+    bad = [v for v in sent if not re.match(r"\s*((cur \? )?modelOf\(|m\.id\b)", v)]
+    assert not bad, f"a request carries a model not from modelOf (or the one just picked in the menu): {bad}"
+    for name, word in (("setBackend", "modelOf("), ('$("acct-btn").onclick', "modelOf(a.key)")):
+        assert word in _entry(name), f"{name} does not show the model modelOf gives"
+
+
+# ---- the page: who answers changes only once the switch is settled ----
+
+STATE = re.compile(r"\b(MEMBER|BACKEND|AGENT)\s*=[^=]|\b(setBackend|setPick|loadConv|takeConv)\(|MEMBER_SET\[[^\]]*\]\s*=")
+ASYNC = re.compile(r"\b(api|confirmBox|inputBox|loadAgents|saveNotes)\(")
+THEN = re.compile(r"\.then\(\s*function\s*\((\w*)\)\s*\{")
+
+
+def _without_nested_functions(body):
+    """body (starting at its own brace) without the functions written inside it."""
+    out, i = [], 1
+    for m in re.finditer(r"function\s*\w*\s*\([^)]*\)\s*\{", body[1:]):
+        a = m.start() + 1
+        if a < i:
+            continue
+        out.append(body[i:a])
+        i = _close(body, m.end())
+    return "".join(out) + body[i:]
+
+
+def test_who_answers_changes_only_after_it_is_confirmed_and_done():
+    # the member was cleared before the "switch vendor?" box: cancelling left the button on one member and the
+    # next message going to another. Before the first question or request, an entry may change who answers only
+    # on a path that ends there (return); after a request, only once its answer was checked for an error
+    early = []
+    for name, body in page_entries():
+        if name.split("@")[0] in NOT_AN_ENTRY or not ASYNC.search(body):
+            continue
+        before = body[:ASYNC.search(body).start()]
+        for stmt in re.split(r"[;{}]\s*\n|\n", before):
+            line = before[before.index(stmt):].split("\n")[0] if stmt.strip() else ""
+            if STATE.search(stmt) and "return" not in line:
+                early.append(f"{name}: {stmt.strip()}")
+    assert not early, f"who answers changes before it is asked or done: {early}"
+    unchecked = []
+    for m in THEN.finditer(SCRIPT):
+        start = m.end() - 1
+        body = SCRIPT[start:_close(SCRIPT, start)]
+        own = _without_nested_functions(body)   # nested callbacks and handlers are checked on their own
+        hit = STATE.search(own)
+        if hit and not (m.group(1) and re.search(rf"\b{m.group(1)}\.error\b", own[:hit.start()])):
+            unchecked.append(SCRIPT[m.start():m.start() + 60])
+    assert not unchecked, f"who answers changes in an answer not checked for an error: {unchecked}"
+
+
+def test_the_conversation_from_the_server_is_taken_in_one_place():
+    # a change applied to the conversation but not to the list (or the room state) showed the old account when
+    # the list was opened again; takeConv takes in all of it, loadConv a whole conversation, and the poll only
+    # what the room says now
+    setters = sorted({n.split("@")[0] for n, b in page_entries() if re.search(r"\bAGENT\s*=[^=]", b)})
+    assert setters == ["loadConv", "pollRoom", "takeConv"], setters
+    body = _entry("takeConv")
+    for word in ("AGENT =", "setPick(", "setBackend(", "refreshTalks("):
+        assert word in body, f"takeConv does not do {word}"
+
+
+def test_each_entry_asks_busy_before_it_opens_or_changes_anything():
+    # a menu or a box that opens while an answer is out lets a switch be picked and only refused after
+    late = []
+    first = re.compile(ASYNC.pattern + "|" + STATE.pattern + r"|\bopenPopupMenu\(")   # pickAccount / callToRoom ask themselves
+    picker = re.compile(r"""openPopupMenu\(\$\("(acct|model|member|conv)-btn"\)|\b(pickAccount|callToRoom)\(""")
+    for name, body in page_entries():
+        body = body[body.index("{"):]                       # without the function's own name
+        if name.split("@")[0] in NOT_AN_ENTRY or not (SWITCH.search(body) or picker.search(body)):
+            continue
+        hit, busy = first.search(body), body.find("busyNow()")
+        if hit and not 0 <= busy < hit.start():
+            late.append(f"{name}: {body[hit.start():hit.start() + 40]}")
+    assert not late, f"opens or changes something before asking busyNow: {late}"
+
+
+# ---- the rooms tool: a step that failed is never reported as done ----
+
+def test_room_commands_are_run_in_one_place_that_checks_how_they_ended():
+    runs = [h for h in hits(r"\bsubprocess\.(run|Popen|call|check_output)\(|os\.system\(", [ROOT / "room_link.py"])]
+    assert [fn for _, _, fn in runs] == ["_room"], runs
+    body = "\n".join(code for code, fn in code_lines(ROOT / "room_link.py").values() if fn == "_room")
+    assert re.search(r"if r\.returncode:\s*\n\s*raise RoomError", body), "_room does not raise when the command fails"
+
+
+def test_a_failed_room_step_is_not_swallowed():
+    # adopting again and then putting it back off: a failed second step was reported as success. A room step
+    # that fails either raises or is said to the user; only deleting a conversation goes on regardless
+    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
+    swallowed = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef) or fn.name == "leave_room":
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Try) and "room_link." in ast.unparse(node.body):
+                for h in node.handlers:
+                    if not any(isinstance(x, ast.Raise) for x in ast.walk(h)):
+                        swallowed.append(f"{fn.name}:{h.lineno}")
+    assert not swallowed, f"a failed room step is dropped: {swallowed}"
+
+
+def test_only_a_member_known_to_be_offline_is_moved_or_adopted_again():
+    # online / offline / unknown: the rooms server not answering is unknown, and change_account refuses then
+    body = ast.unparse(next(f for f in ast.walk(ast.parse((ROOT / "server.py").read_text(encoding="utf-8")))
+                            if isinstance(f, ast.FunctionDef) and f.name == "change_account"))
+    refuse = body.find("get('on') is None")
+    assert refuse > 0, "change_account does not refuse when it cannot tell whether the member is online"
+    for step in ("room_link.move_out(", "room_link.adopt(", "room_link.set_account(", "room_link.set_online("):
+        assert body.find(step) > refuse, f"{step} can run before the unknown case is refused"

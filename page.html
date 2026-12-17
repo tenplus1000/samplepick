@@ -438,7 +438,7 @@ if (zh) {
     });
   });
 }
-var BACKEND = "", MODEL = "", ACCOUNTS = [], ROOM = {}, MEMBER = "", AGENT = null, MSGCOUNT = 0, WAITING = [], POLL = null;
+var BACKEND = "", ACCOUNTS = [], ROOM = {}, MEMBER = "", AGENT = null, MSGCOUNT = 0, WAITING = [], POLL = null;
 // messages are counted by position: while a send or chat is out, poll answers are not applied (INFLIGHT), and
 // one that was asked before a send or chat finished is dropped (GEN); their answers carry what came meanwhile
 var INFLIGHT = 0, GEN = 0;
@@ -704,6 +704,32 @@ function setBusy(b) { BUSY = b; $("busy").hidden = !b; $("bSend").disabled = b; 
 function acct(key) { return ACCOUNTS.filter(function (a) { return a.key === key; })[0] || null; }
 function vendorOf(key) { var a = acct(key); return a ? a.vendor : ""; }   // from the account list, not the name
 function inRoom() { return !!(AGENT && AGENT.room); }
+// The one place the conversation's state from the server is taken in after a change: its member in the room
+// (and whether it is on), its account and model (also remembered as that account's pick), and the list.
+function takeConv(r) {
+  AGENT = r.agent || null;
+  if (r.backend) { setPick(r.backend, r.model); }
+  setBackend(r.backend || BACKEND);
+  refreshTalks();
+}
+// The model each account was last picked with (kept across reloads), and a room member's model just set here
+// (shown until the room reports it, at most a minute: the room refreshes what it reports every few seconds).
+var PICKS = (function () { try { return JSON.parse(localStorage.getItem("samplepick-models") || "{}") || {}; } catch (e) { return {}; } })();
+var MEMBER_SET = {};
+function setPick(key, id) {
+  PICKS[key] = id || "";
+  try { localStorage.setItem("samplepick-models", JSON.stringify(PICKS)); } catch (e) {}
+}
+// The one place that says which model an account answers with now: the conversation going on under that
+// account (its session), else what was last picked for it, else its default. The account menu, the model
+// button and every request that carries a model ask here.
+function modelOf(key) {
+  var a = acct(key);
+  if (!a) { return ""; }
+  if (AGENT && AGENT.account === key) { return AGENT.model || a.default || ""; }
+  var has = function (id) { return !!id && a.models.some(function (m) { return m.id === id; }); };
+  return has(PICKS[key]) ? PICKS[key] : has(a.default) ? a.default : (a.models[0] || {}).id || a.default || "";
+}
 function modelLabel(key, id) {
   var a = acct(key), m = a && a.models.filter(function (x) { return x.id === id; })[0];
   return m ? m.label : (id || (a && a.default) || "—");
@@ -718,35 +744,44 @@ function member() {
   return inRoom() ? {name: AGENT.name, own: true} : null;
 }
 // Whether an account may be picked now, and why not: a conversation online in the room keeps its vendor.
+// Not knowing (the rooms server did not answer) counts as online: only one known to be off may leave the room.
 function acctBlocked(key) {
-  var live = inRoom() && AGENT.on !== false;
-  return live && vendorOf(key) !== AGENT.vendor ? tr("It is online in the room: take it offline to change the vendor", "它在房間裡上線中：先讓它下線才能換廠商") : "";
+  if (!inRoom() || AGENT.on === false || vendorOf(key) === AGENT.vendor) { return ""; }
+  return AGENT.on == null ? tr("Cannot tell whether it is online in the room: try again in a moment", "查不到它在房間是否上線：等一下再試")
+    : tr("It is online in the room: take it offline to change the vendor", "它在房間裡上線中：先讓它下線才能換廠商");
 }
 // The model a member answers with, and whether this page may change it.
 function memberModel(m) {
   if (m.own) {
-    var a = acct(AGENT.account);
-    return {text: AGENT.model ? modelLabel(AGENT.account, AGENT.model) : tr("Account default", "帳號預設"),
-            can: !!(a && a.models.length), models: a ? a.models : [], id: AGENT.model || "", def: a ? a.default : "",
+    var a = acct(AGENT.account), own = modelOf(AGENT.account);
+    return {text: own ? modelLabel(AGENT.account, own) : tr("Account default", "帳號預設"),
+            can: !!(a && a.models.length), models: a ? a.models : [], id: own, def: a ? a.default : "",
             why: tr("This computer has no model list for its account", "這台電腦沒有它那個帳號的模型清單")};
   }
   var info = (ROOM.members || []).filter(function (x) { return x.name === m.name; })[0] || {};
   var ma = acct(info.account_key || "");
-  var text = info.model ? (ma ? modelLabel(ma.key, info.model) : info.model) : tr("Account default", "帳號預設");
+  var set = MEMBER_SET[m.name];
+  if (set && (set.model === (info.model || "") || Date.now() - set.at > 60000)) { delete MEMBER_SET[m.name]; set = null; }
+  var id = set ? set.model : info.model || "";
+  var text = id ? (ma ? modelLabel(ma.key, id) : id) : tr("Account default", "帳號預設");
   if (!info.background) {
     return {text: tr("Pick in its own window", "在它自己的視窗裡選"), can: false, models: [], id: "",
             why: tr(m.name + " was opened in its own window: change its model there (/model)", m.name + " 是自己開視窗的對話：在它的視窗裡換模型（/model）")};
   }
-  if (!ma || !ma.models.length) {
-    return {text: text, can: false, models: [], id: info.model || "", why: tr("This computer has no model list for its account", "這台電腦沒有它那個帳號的模型清單")};
+  if (!ma) {   // its login is not one of this page's accounts: another account's models would be a guess
+    return {text: text, can: false, models: [], id: id,
+            why: tr(m.name + " runs on " + (info.account || "an account") + ", which is not one of this page's signed-in accounts",
+                    m.name + " 用的帳號（" + (info.account || "不明") + "）不在這頁已登入的帳號裡")};
   }
-  return {text: text, can: true, models: ma.models, id: info.model || "", def: ma.default, why: ""};
+  if (!ma.models.length) {
+    return {text: text, can: false, models: [], id: id, why: tr("This computer has no model list for its account", "這台電腦沒有它那個帳號的模型清單")};
+  }
+  return {text: text, can: true, models: ma.models, id: id, def: ma.default, why: ""};
 }
 function setBackend(b) {
   if (ACCOUNTS.length && !acct(b)) { b = ACCOUNTS[0].key; }
   BACKEND = b;
   var a = acct(b), mem = member();
-  if (a && (!MODEL || !a.models.some(function (m) { return m.id === MODEL; }))) { MODEL = a.models.some(function (m) { return m.id === a.default; }) ? a.default : (a.models[0] || {}).id || ""; }
   var ab = $("acct-btn");
   ab.textContent = a ? a.label + " ▾" : tr("No account", "沒有可用的帳號");
   ab.disabled = !ACCOUNTS.length;
@@ -761,7 +796,7 @@ function setBackend(b) {
     mb.disabled = !mm.can;
     mb.title = mm.can ? tr("Change the model " + mem.name + " uses", "換 " + mem.name + " 用的模型") : mm.why;
   } else {
-    mb.textContent = (a ? modelLabel(b, MODEL) : tr("Model", "模型")) + " ▾";
+    mb.textContent = (a ? modelLabel(b, modelOf(b)) : tr("Model", "模型")) + " ▾";
     mb.disabled = !a || !a.models.length;
     mb.title = tr("Which model this account uses", "這個帳號用哪個模型");
   }
@@ -786,10 +821,9 @@ function pickAccount(key) {
   if (busyNow()) { return; }
   if (!acct(key)) { return toast(tr("No such account: ", "沒有這個帳號：") + key); }
   if (acctBlocked(key)) { return toast(acctBlocked(key)); }
-  MEMBER = "";
-  if (!AGENT) { setBackend(key); return; }
-  var other = vendorOf(key) !== AGENT.vendor;
-  if (!other && key === BACKEND) { setBackend(key); return; }
+  // who answers changes only once it is settled: a cancelled or failed switch keeps the member or account it had
+  if (AGENT && key === BACKEND) { MEMBER = ""; setBackend(key); return; }
+  var other = !!AGENT && vendorOf(key) !== AGENT.vendor;
   var ask = !other ? Promise.resolve(true) : confirmBox(inRoom()
       ? tr("Switching to " + key + " moves @" + AGENT.name + " out of the room and starts a new conversation (the two vendors' records do not carry over).",
            "換到 " + key + " 會把 @" + AGENT.name + " 移出房間，並開一段新對話（兩家的對話紀錄不相通）。")
@@ -797,14 +831,14 @@ function pickAccount(key) {
     tr("Switch", "換"));
   ask.then(function (ok) {
     if (!ok) { return; }
-    var a = acct(key);
-    api("/api/talks/account", {id: CUR, backend: key, model: other ? (a && a.default) || "" : null}).then(function (r) {
-      if (r.error) { return toast(r.error); }
+    // the model the account menu showed beside it is the one it goes on with
+    return api("/api/talks/account", {id: CUR, backend: key, model: modelOf(key)}).then(function (r) {
+      if (r.error) { toast(r.error); return pollRoom(); }   // part of it may have happened: show where it is now
       if (r.id !== CUR) { loadConv(r); refreshTalks(); toast(tr("New conversation with ", "已用 ") + key + tr("", " 開新對話")); return; }
-      AGENT = r.agent; MODEL = r.model; setBackend(r.backend);
-      toast(tr("Now continues with ", "接下來用 ") + key + tr("", " 接著"));
+      MEMBER = ""; takeConv(r);
+      if (AGENT) { toast(tr("Now continues with ", "接下來用 ") + key + tr("", " 接著")); }
     });
-  });
+  }).catch(function (e) { toast(tr("Connection failed: ", "連線失敗：") + e.message); });
 }
 $("acct-btn").onclick = function () {
   if (!ACCOUNTS.length || busyNow()) { return; }
@@ -814,7 +848,7 @@ $("acct-btn").onclick = function () {
     var it = mk("div", "usel-item" + (on ? " on" : "") + (why ? " off" : ""));
     it.setAttribute("data-acct", a.key);
     it.appendChild(document.createTextNode(a.label));
-    it.appendChild(mk("span", "sub", why || modelLabel(a.key, a.key === BACKEND ? MODEL : a.default)));
+    it.appendChild(mk("span", "sub", why || modelLabel(a.key, modelOf(a.key))));
     if (why) { it.title = why; }
     it.onclick = function () { if (why) { return; } p.done(); pickAccount(a.key); };
     p.box.appendChild(it);
@@ -825,7 +859,7 @@ $("model-btn").onclick = function () {
   var mem = member(), a = acct(BACKEND);
   var mm = mem ? memberModel(mem) : null;
   if (mem ? !mm.can : !a) { return; }
-  var list = mem ? mm.models : a.models, cur = mem ? mm.id : MODEL, def = mem ? mm.def : a.default;
+  var list = mem ? mm.models : a.models, cur = mem ? mm.id : modelOf(BACKEND), def = mem ? mm.def : a.default;
   var p = openPopupMenu($("model-btn"));
   list.forEach(function (m) {
     var it = mk("div", "usel-item" + (m.id === cur ? " on" : ""), m.label + (m.id === def ? tr(" (default)", "（預設）") : ""));
@@ -836,18 +870,20 @@ $("model-btn").onclick = function () {
         // another member of the room: the rooms server resumes it with this model from its next turn
         api("/api/room/model", {name: mem.name, model: m.id}).then(function (r) {
           if (r.error) { return toast(r.error); }
+          MEMBER_SET[mem.name] = {model: m.id, at: Date.now()};   // shown now; the room reports it a little later
           toast(tr(mem.name + " now uses " + m.label + ", from its next turn", mem.name + " 改用 " + m.label + "，下一輪開始用"));
           loadAgents();
-        });
+          setTimeout(loadAgents, 61000);
+        }).catch(function (e) { toast(tr("Connection failed: ", "連線失敗：") + e.message); });
         return;
       }
-      if (!AGENT) { MODEL = m.id; setBackend(BACKEND); return; }
-      // this conversation (in the room or not): the server resumes it with the model, re-adopting a member
+      // this conversation: its model changes (a session resumes with it, a member is adopted again); only once
+      // the server did it does the page show it
       api("/api/talks/account", {id: CUR, backend: mem ? AGENT.account : BACKEND, model: m.id}).then(function (r) {
-        if (r.error) { return toast(r.error); }
-        AGENT = r.agent; MODEL = r.model; setBackend(r.backend);
+        if (r.error) { toast(r.error); return pollRoom(); }   // part of it may have happened: show where it is now
+        takeConv(r);
         if (mem) { toast(mem.name + tr(" now uses ", " 改用 ") + modelLabel(r.backend, r.model)); }
-      });
+      }).catch(function (e) { toast(tr("Connection failed: ", "連線失敗：") + e.message); });
     };
     p.box.appendChild(it);
   });
@@ -885,7 +921,7 @@ $("room-on").onclick = function () {
   var on = AGENT.on === false;
   api("/api/talks/online", {id: CUR, on: on}).then(function (r) {
     if (r.error) { return toast(r.error); }
-    AGENT = r.agent; setBackend(BACKEND); refreshTalks();
+    takeConv(r);
   });
 };
 
@@ -921,7 +957,7 @@ function pollRoom() {
     if ((r.messages || []).length) { scrollEnd(); }
     MSGCOUNT = r.count;
     var was = inRoom();
-    AGENT = r.agent; WAITING = r.waiting || [];
+    AGENT = r.agent; WAITING = r.waiting || [];   // what the room says now (not a change made here)
     if (was !== inRoom() || r.agent) { setBackend(BACKEND); }
     if (was && !inRoom()) { toast(tr("It was moved out of the room", "它被移出房間了")); refreshTalks(); }
     $("busy").hidden = !(BUSY || WAITING.length);
@@ -1017,7 +1053,7 @@ function send() {
   }
   $("busy").textContent = tr("Asking the judge…", "正在出題挑選…");
   setBusy(true);
-  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: MODEL, selected: sel, n: n0}); }).then(function (r) {
+  saveNotes().then(function () { return api("/api/chat", {text: text, backend: BACKEND, model: modelOf(BACKEND), selected: sel, n: n0}); }).then(function (r) {
     done();
     if (r.error) { addMsg({role: "error", text: r.error}); }
     else if (id === CUR) {
@@ -1138,7 +1174,8 @@ function showConv(s) {
 }
 function loadConv(s) {
   if (INLINE_AUDIO) { INLINE_AUDIO.pause(); } INLINE_BAR = null; SELECTED = [];
-  AGENT = s.agent || null; MEMBER = ""; WAITING = s.waiting || []; MODEL = s.model || "";
+  AGENT = s.agent || null; MEMBER = ""; WAITING = s.waiting || [];
+  if (s.backend && s.model) { setPick(s.backend, s.model); }   // a conversation goes on with the model it last used
   MSGCOUNT = (s.messages || []).length;
   setBackend(s.backend || BACKEND);
   showConv(s); setData(s); renderAll(s.messages || []);
@@ -1192,14 +1229,14 @@ function callToRoom(t) {
   inputBox(tr("Call into room ", "叫到房間 ") + ROOM.id + tr(": member name", "：成員名稱"), memberName(t.title), tr("Call", "叫進去")).then(function (name) {
     if (!name || busyNow()) { return; }
     var cur = t.id === CUR;
-    var key = cur ? BACKEND : (t.backend || BACKEND), model = cur ? MODEL : (t.model || "");
+    var key = cur ? BACKEND : (t.backend || BACKEND);
     toast(tr("Opening the conversation and calling it in… (can take a minute)", "正在開對話並叫進房間…（可能要一兩分鐘）"));
-    api("/api/talks/to-room", {id: t.id, name: name, backend: key, model: model}).then(function (r) {
+    api("/api/talks/to-room", {id: t.id, name: name, backend: key, model: cur ? modelOf(key) : (t.model || "")}).then(function (r) {
       if (r.error) { return toast(r.error); }
       TALKS = r.talks || TALKS;
       if (cur) {
-        AGENT = r.agent; MEMBER = "";
-        api("/api/state").then(function (s) { if (s.id === CUR) { loadConv(s); } });
+        MEMBER = ""; takeConv(r);
+        api("/api/state").then(function (s) { if (!s.error && s.id === CUR) { loadConv(s); } });
       }
       loadAgents();
       var ag = r.agent || {};
@@ -1239,6 +1276,7 @@ function convRow(t, popup) {
   }
   rn.onclick = function (e) {
     e.stopPropagation(); popup.done();
+    if (busyNow()) { return; }
     inputBox(tr("Rename conversation", "對話改名"), t.title, tr("Rename", "改名")).then(function (v) {
       if (!v || v === t.title || busyNow()) { return; }
       api("/api/talks/rename", {id: t.id, title: v}).then(function (r) {
@@ -1249,6 +1287,7 @@ function convRow(t, popup) {
   };
   rm.onclick = function (e) {
     e.stopPropagation(); popup.done();
+    if (busyNow()) { return; }
     confirmBox(tr("Delete conversation \"", "刪除對話「") + t.title + tr("\"? (Its messages and numbered list go with it; saved folders are not affected.)", "」？（裡面的訊息和編號清單會一起刪掉，存好的資料夾不受影響）") + (t.room ? tr(" Its member goes offline and leaves the room.", "它在房間的成員會先下線並移出房間。") : ""), tr("Delete", "刪除")).then(function (ok) {
       if (!ok || busyNow()) { return; }
       api("/api/talks/delete", {id: t.id}).then(function (r) {
@@ -1268,6 +1307,7 @@ function convRow(t, popup) {
 }
 $("conv-btn").onclick = openConvMenu;
 loadAgents().then(function () { return api("/api/state"); }).then(function (s) {
+  if (s.error) { return toast(s.error); }
   loadConv(s);
   if (location.hash === "#drawer") { $("app-shell").classList.add("mobile-right-open"); }
 });

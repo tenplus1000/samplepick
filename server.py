@@ -688,6 +688,11 @@ def change_account(cid: str, key: str, model=None) -> dict:
     if sync_room(c, members):
         sp.save_conv(c)
     pub = public_agent(ag, members)
+    if pub.get("room") and pub.get("on") is None:
+        # moving it out, or adopting it again and putting it back off, both need to know where it is: only one
+        # known to be offline may leave the room
+        raise ValueError(f"cannot tell whether {ag['name']} is online in the room (the rooms server did not answer); "
+                         "nothing was changed, try again in a moment")
     if vendor_of(key) != ag["vendor"]:
         if pub.get("room") and pub.get("on"):
             raise ValueError("it is online in the room: take it offline before changing the vendor")
@@ -711,10 +716,16 @@ def change_account(cid: str, key: str, model=None) -> dict:
         acct = account(ag["account"])
         room_link.adopt(ag["vendor"], ag["id"], ag["room"], room_link.account_name(ag["vendor"], acct["home"], acct["key"]),
                         model=ag.get("model") or "")
-        if pub.get("on") is False:   # adopting marks it online; it stays off as it was
-            room_link.set_online(ag["name"], ag["id"], False)
     c["backend"], c["model"] = ag["account"], ag.get("model") or ""
     sp.save_conv(c)
+    if pub.get("room") and (ag["account"], ag.get("model") or "") != old and pub.get("on") is False:
+        # adopting marks it online; it stays off as it was. Saved first: the new account or model is in effect
+        # either way, and if this step fails the page is told it is online now (it learns that from the room)
+        try:
+            room_link.set_online(ag["name"], ag["id"], False)
+        except room_link.RoomError as e:
+            raise ValueError(f"{ag['name']} now uses {ag['account']} {ag.get('model') or '(account default)'}, but it "
+                             f"could not be taken offline again, so it is online in the room now: {e}") from e
     return c
 
 
@@ -817,10 +828,11 @@ def leave_room(cid: str):
 
 def member_account(member: dict, accts: list) -> str:
     """The account here (key) a room member runs on: the one the rooms server knows by the member's account
-    name, else the first of its vendor; '' when none is signed in."""
-    same = [a for a in accts if a["vendor"] == member.get("kind")]
-    named = [a for a in same if room_link.account_name(a["vendor"], account(a["key"])["home"], a["key"]) == member.get("account")]
-    return (named or same or [{"key": ""}])[0]["key"]
+    name; '' when it is none of the signed-in accounts here (another account's models would only be a guess,
+    so the page greys the model button and says why)."""
+    named = [a for a in accts if a["vendor"] == member.get("kind")
+             and room_link.account_name(a["vendor"], account(a["key"])["home"], a["key"]) == member.get("account")]
+    return named[0]["key"] if named else ""
 
 
 def agents_state() -> dict:
