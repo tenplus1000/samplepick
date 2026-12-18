@@ -1,3 +1,5 @@
+![samplepick — Pick samples by describing them.](docs/cover.png)
+
 # samplepick: pick samples by describing them
 
 Describe a sound in words ("a warm piano loop around 80 bpm", "dirtier drums"). An LLM judge

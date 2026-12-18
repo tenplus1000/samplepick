@@ -27,7 +27,7 @@ samplepick-clap = "clap_index:main"
 py-modules = ["samplepick", "server", "sample_judge", "judge", "library", "analyze", "timbre_worker", "config", "clap_index", "accounts", "codex_run", "room_bridge", "room_link", "platforms"]
 
 [tool.setuptools.data-files]
-"share/samplepick" = ["page.html", "prompt.md", "room_guide.md"]
+"share/samplepick" = ["page.html", "favicon.svg", "apple-touch-icon.png", "prompt.md", "room_guide.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

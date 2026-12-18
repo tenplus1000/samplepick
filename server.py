@@ -1011,13 +1011,15 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, obj, code=200):
-        b = json.dumps(obj, ensure_ascii=False).encode()
+    def _send(self, b: bytes, content_type: str, code=200):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def _json(self, obj, code=200):
+        self._send(json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8", code)
 
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
@@ -1032,11 +1034,10 @@ class H(BaseHTTPRequestHandler):
             b = config.asset("page.html").read_bytes()
             if config.settings().get("language") == "zh-Hant":
                 b = b.replace(b'<html lang="en">', b'<html lang="zh-Hant">', 1)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(b)))
-            self.end_headers()
-            self.wfile.write(b)
+            self._send(b, "text/html; charset=utf-8")
+        elif u.path in ("/favicon.svg", "/apple-touch-icon.png"):
+            mime = "image/svg+xml" if u.path.endswith(".svg") else "image/png"
+            self._send(config.asset(u.path[1:]).read_bytes(), mime)
         elif u.path == "/api/state":
             self._json(state())
         elif u.path == "/api/notes":
