@@ -2,6 +2,8 @@
 
 # samplepick: pick samples by describing them
 
+English · [繁體中文](README.zh-TW.md)
+
 Describe a sound in words ("a warm piano loop around 80 bpm", "dirtier drums"). An LLM judge
 (TypeSafe Jev, a small decision model on OpenRouter) ranks the samples in your own library, you listen,
 tick the ones you like, and the keepers are copied into a folder you can drag straight into your DAW.

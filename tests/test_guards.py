@@ -80,7 +80,7 @@ ACCOUNT_NAME = re.compile(r"\b(claude|codex)[-_ ]?([0-9]+|alt|b)\b", re.I)
 
 def test_no_built_in_account_names():
     # accounts are whatever the user names in their own settings (or the rooms tool's)
-    files = PROGRAM + [ROOT / "page.html", ROOT / "README.md", ROOT / "room_guide.md", ROOT / "prompt.md"] + \
+    files = PROGRAM + [ROOT / "page.html", ROOT / "README.md", ROOT / "README.zh-TW.md", ROOT / "room_guide.md", ROOT / "prompt.md"] + \
         sorted((ROOT / "contrib").iterdir())
     bad = [f"{p.name}:{m.group(0)}" for p in files for m in ACCOUNT_NAME.finditer(p.read_text(encoding="utf-8"))]
     assert not bad, f"account names written into the code (they come from settings): {bad}"
